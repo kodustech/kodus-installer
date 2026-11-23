@@ -177,7 +177,7 @@ t "plain install has no fleet branch for the bundle path" sh -c 'grep -q "^    r
 t "the plain cell units are not touched by the drop-in files" sh -c '! grep -rq fleet "$0"/kodus-cell.service "$0"/kodus-cell-egress.service "$0"/kodus-cell-injector.service' "$U"
 new_host uninstall
 in_script eval 'FLEET_BOOTSTRAP=/tmp/kodus-enroll.json; install_fleet_units'
-t "uninstall removes the enroll unit and the drop-ins" sh -c 'KODUS_CELL_ROOT="$0" KODUS_CELL_SYSTEMCTL="$0/bin/systemctl" KODUS_CELL_DOCKER="$0/bin/docker" "$1" uninstall >/dev/null && [ ! -e "$0/etc/systemd/system/kodus-cell-enroll.service" ] && [ ! -e "$0/etc/systemd/system/kodus-cell.service.d" ]' "$H" "$CH"
+t "uninstall removes the enroll and seal units and the drop-ins" sh -c 'KODUS_CELL_ROOT="$0" KODUS_CELL_SYSTEMCTL="$0/bin/systemctl" KODUS_CELL_DOCKER="$0/bin/docker" "$1" uninstall >/dev/null && [ ! -e "$0/etc/systemd/system/kodus-cell-enroll.service" ] && [ ! -e "$0/etc/systemd/system/kodus-cell-seal.service" ] && [ ! -e "$0/etc/systemd/system/kodus-cell.service.d" ]' "$H" "$CH"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

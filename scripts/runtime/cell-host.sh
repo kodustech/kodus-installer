@@ -1540,7 +1540,7 @@ cmd_uninstall() {
     for u in $UNIT_NAMES; do run rm -f "$UNITS/$u"; done
     # A fleet host's enrollment unit and the drop-ins that wait for it.
     run "$SYSTEMCTL" disable --now "$FLEET_ENROLL_UNIT" || true
-    run rm -f "$UNITS/$FLEET_ENROLL_UNIT"
+    run rm -f "$UNITS/$FLEET_ENROLL_UNIT" "$UNITS/$FLEET_SEAL_UNIT"
     for u in $FLEET_DROPIN_UNITS; do run rm -rf "$UNITS/$u.d"; done
     run "$SYSTEMCTL" daemon-reload
     if [ "$PURGE" = 1 ]; then
