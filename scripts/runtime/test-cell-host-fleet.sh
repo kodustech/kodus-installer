@@ -100,6 +100,8 @@ t "enable names the enroll unit and the cell's units" has "enable kodus-cell-enr
 t "nothing is started or restarted" sh -c '! grep -qE "^(start|restart|enable --now)" "$0"' "$H/systemctl.log"
 t "no identity, no cell id, no token" sh -c '[ ! -e "$0/etc/kodus/cell/identity" ] && [ ! -e "$0/etc/kodus/cell/local-ca.pem" ] && grep -qx "CELL_ID=" "$0/etc/kodus/cell/cell.env" && [ ! -e "$0/tmp/kodus-enroll.json" ]' "$H"
 
+t "a gVisor cell's builds get the mirror's known artifacts (Prisma, MongoDB, Firebase emulators)" sh -c 'grep -q -- "-gvisor-mirror-artifacts http://mirror.cell.internal:8080/artifacts/" "$0"' "$CH"
+
 echo "== the fleet install's refusals"
 t "--bundle is refused" sh -c '! KODUS_CELL_ROOT="$1" "$0" install --fleet-bootstrap /tmp/kodus-enroll.json --bundle /x --dry-run >"$1/o" 2>&1; grep -q "no --bundle, --token-file" "$1/o"' "$CH" "$TMP"
 t "--token-file is refused" sh -c '! KODUS_CELL_ROOT="$1" "$0" install --fleet-bootstrap /tmp/kodus-enroll.json --token-file /x --dry-run >"$1/o" 2>&1; grep -q "no --bundle, --token-file" "$1/o"' "$CH" "$TMP"
