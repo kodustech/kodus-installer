@@ -64,6 +64,8 @@
 #   --gvisor-archive F  gvisor.tar.bz2 already downloaded (offline); still
 #                       checked against runtime/gvisor.tsv
 #   --reinstall-runsc   replace a runsc that is already registered
+#   --dev-cell          the cell runs with -dev (a dev control plane: it keeps a
+#                       personal access token as the download token). Dev only
 #   --min-free-gb N     free disk under --workdir below which the check fails
 #                       (default 20, the cell's -gvisor-build-state-min-free-gb)
 #   --dry-run           print what would change the host (Docker, systemd,
@@ -175,7 +177,7 @@ EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPU
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 THIN_POOL='' RUNTIME_CLASS=gvisor MIN_FREE_GB=20
 FROM='' ROLLBACK_WINDOW=10m RELEASE_BUNDLE='' REGISTRY_MIRROR=''
-FLEET_BOOTSTRAP='' WAIT_TIMEOUT=300
+FLEET_BOOTSTRAP='' WAIT_TIMEOUT=300 DEV_CELL=0
 UPDATE_EXTRA=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -183,6 +185,7 @@ while [ $# -gt 0 ]; do
         --bundle) BUNDLE=${2:?}; shift 2 ;;
         --token-file) TOKEN_FILE=${2:?}; shift 2 ;;
         --fleet-bootstrap) FLEET_BOOTSTRAP=${2:?}; shift 2 ;;
+        --dev-cell) DEV_CELL=1; shift ;;
         --wait-timeout) WAIT_TIMEOUT=${2:?}; shift 2 ;;
         --release) RELEASE=${2:?}; shift 2 ;;
         --cell-image) CELL_IMAGE_ARG=${2:?}; shift 2 ;;
@@ -1077,7 +1080,7 @@ INJECTOR_ENFORCER_IP=$INJECTOR_ENFORCER_IP
 EGRESS_ARGS=
 INJECTOR_DOCKER_ARGS=
 INJECTOR_ARGS="$injector_args"
-CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args"
+CELL_ARGS="$([ "$DEV_CELL" = 1 ] && printf -- "-dev ")-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args"
 EOF
     cat >"$REAPER_ENV" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by kodus-cell-reaper.service.
@@ -1228,6 +1231,11 @@ cmd_fleet_finish() {
     replace_line "$ETC/cell.env" '^CELL_ID=.*' "CELL_ID=$CELL_ID"
     replace_line "$REAPER_ENV" '^CELL_ID=.*' "CELL_ID=$CELL_ID"
     cp "$ETC/cell.env" "$PREFIX$(readlink "$OPT/current")/cell.env"
+    # A provider can restore the image's running Docker (boat brings back the dockerd that ran when the image
+    # was saved, before runsc was registered): reload it so it reads daemon.json before the cell starts.
+    if ! "$DOCKER" info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null | grep -qw runsc; then
+        "$SYSTEMCTL" reload docker || rt_die "Docker does not have the runsc runtime and did not reload"
+    fi
     write_local_pki
     rm -f "$ETC/fleet-hub-url"
     # Last: the cell's units assert it (10-fleet-enroll.conf).
