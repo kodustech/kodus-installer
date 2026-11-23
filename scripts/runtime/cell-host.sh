@@ -146,6 +146,7 @@ UNITS="$PREFIX/etc/systemd/system"
 REAPER_ENV="$PREFIX/etc/kodus/cell-reaper.env"
 LOCAL_BIN="$PREFIX/usr/local/bin"
 FLEET_ENROLL_UNIT=kodus-cell-enroll.service
+FLEET_SEAL_UNIT=kodus-cell-seal.service
 FLEET_DROPIN=10-fleet-enroll.conf
 FLEET_DROPIN_UNITS="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service"
 FLEET_DEFAULT_BOOTSTRAP=/tmp/kodus-enroll.json
@@ -1160,6 +1161,9 @@ install_fleet_units() {
     mkdir -p "$UNITS" "$HOST_DIR"
     sed "s|@BOOTSTRAP@|$FLEET_BOOTSTRAP|g" "$RT_DATA/cell/systemd/$FLEET_ENROLL_UNIT" >"$UNITS/$FLEET_ENROLL_UNIT"
     chmod 644 "$UNITS/$FLEET_ENROLL_UNIT"
+    # The seal the cell starts on cell.seal (never enabled): the cell finds it to know it is a fleet host.
+    cp "$RT_DATA/cell/systemd/$FLEET_SEAL_UNIT" "$UNITS/$FLEET_SEAL_UNIT"
+    chmod 644 "$UNITS/$FLEET_SEAL_UNIT"
     for u in $FLEET_DROPIN_UNITS; do
         d="$UNITS/$u.d"
         mkdir -p "$d"

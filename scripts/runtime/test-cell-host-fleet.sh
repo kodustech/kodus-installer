@@ -91,6 +91,8 @@ new_host units
 t "the units are installed with the bootstrap path" in_script eval 'FLEET_BOOTSTRAP=/tmp/kodus-enroll.json; install_fleet_units'
 t "the enroll unit names the file" has "register -bootstrap /tmp/kodus-enroll.json -out /etc/kodus/cell/identity" "$H/etc/systemd/system/kodus-cell-enroll.service"
 t "no placeholder is left" hasnt "@BOOTSTRAP@" "$H/etc/systemd/system/kodus-cell-enroll.service"
+t "the seal unit the cell starts on cell.seal is installed, runs seal as a oneshot, and is not enabled" sh -c 'grep -qx "Type=oneshot" "$0" && grep -qx "ExecStart=/opt/kodus-cell/host/cell-host.sh seal" "$0" && ! grep -q "^\[Install\]" "$0"' "$H/etc/systemd/system/kodus-cell-seal.service"
+t "the seal unit is not part of the cell's target (the seal stops that target)" hasnt "kodus-cell-seal" "$H/systemctl.log"
 t "a drop-in on each of injector, egress and cell" sh -c 'for u in kodus-cell-injector kodus-cell-egress kodus-cell; do test -s "$0/etc/systemd/system/$u.service.d/10-fleet-enroll.conf" || exit 1; done' "$H"
 t "the host's copy of the script and its lib are installed" sh -c 'test -x "$0/opt/kodus-cell/host/cell-host.sh" && test -x "$0/opt/kodus-cell/host/lib.sh"' "$H"
 t "the units are enabled for the next boot" in_script fleet_enable_units
