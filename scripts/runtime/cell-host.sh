@@ -66,6 +66,8 @@
 #   --reinstall-runsc   replace a runsc that is already registered
 #   --dev-cell          the cell runs with -dev (a dev control plane: it keeps a
 #                       personal access token as the download token). Dev only
+#   --builder-trust     the builder is a local build of kodus-ai builder-image/
+#                       (same exec-ca-bundle patch, another digest): -gvisor-builder-trust
 #   --min-free-gb N     free disk under --workdir below which the check fails
 #                       (default 20, the cell's -gvisor-build-state-min-free-gb)
 #   --dry-run           print what would change the host (Docker, systemd,
@@ -177,7 +179,7 @@ EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPU
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 THIN_POOL='' RUNTIME_CLASS=gvisor MIN_FREE_GB=20
 FROM='' ROLLBACK_WINDOW=10m RELEASE_BUNDLE='' REGISTRY_MIRROR=''
-FLEET_BOOTSTRAP='' WAIT_TIMEOUT=300 DEV_CELL=0
+FLEET_BOOTSTRAP='' WAIT_TIMEOUT=300 DEV_CELL=0 BUILDER_TRUST=0
 UPDATE_EXTRA=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -186,6 +188,7 @@ while [ $# -gt 0 ]; do
         --token-file) TOKEN_FILE=${2:?}; shift 2 ;;
         --fleet-bootstrap) FLEET_BOOTSTRAP=${2:?}; shift 2 ;;
         --dev-cell) DEV_CELL=1; shift ;;
+        --builder-trust) BUILDER_TRUST=1; shift ;;
         --wait-timeout) WAIT_TIMEOUT=${2:?}; shift 2 ;;
         --release) RELEASE=${2:?}; shift 2 ;;
         --cell-image) CELL_IMAGE_ARG=${2:?}; shift 2 ;;
@@ -1080,7 +1083,7 @@ INJECTOR_ENFORCER_IP=$INJECTOR_ENFORCER_IP
 EGRESS_ARGS=
 INJECTOR_DOCKER_ARGS=
 INJECTOR_ARGS="$injector_args"
-CELL_ARGS="$([ "$DEV_CELL" = 1 ] && printf -- "-dev ")-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args"
+CELL_ARGS="$([ "$DEV_CELL" = 1 ] && printf -- "-dev ")-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE $([ "$BUILDER_TRUST" = 1 ] && printf -- "-gvisor-builder-trust ")-gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args"
 EOF
     cat >"$REAPER_ENV" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by kodus-cell-reaper.service.
