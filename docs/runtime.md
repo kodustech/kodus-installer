@@ -353,6 +353,24 @@ format in kodus-ai `docs/runtime/self-hosted.md`, "Air-gapped host"): the signed
 as an OCI archive by digest, and the gVisor archive, each listed with its sha256 in `BUNDLE`, signed with the release
 key.
 
+### Fleet host images (a cell base)
+
+A host image for a fleet provider holds the cell installed and never enrolled; each host made from it enrolls itself
+at first boot with the bootstrap file its provider writes (JSON `hubUrl`, `hubCa`, `token`):
+
+```bash
+sudo scripts/runtime/cell-host.sh install --fleet-bootstrap /tmp/kodus-enroll.json   # no --bundle, no token
+sudo /opt/kodus-cell/host/cell-host.sh seal                                           # last step before saving the image
+```
+
+`install --fleet-bootstrap` installs gVisor, the cell release, the config and the units as `install` does, but
+registers nothing, makes no certificate and starts nothing. `kodus-cell-enroll.service` waits (`--wait-timeout`,
+300 s) for the file, runs `cell register -bootstrap`, then writes the cell id, the hub address and the cell-local PKI;
+the injector, egress and cell units start only after it succeeded, and a host that has an identity skips it. The
+image holds no OpenBao AppRole, so a fleet cell's injector runs without a secret store. `seal` stops the cell and
+removes the identity, the local keys and certificates, the cell id, the bootstrap file and `/tmp/kodus-*`; the release,
+gVisor, Docker's images and the work directory stay.
+
 ```bash
 sudo scripts/runtime/cell-host.sh install --bundle runtime/state/cell-host --release-bundle kodus-cell-v1.4.0.tar --token-file token --upstream-dns <your resolver>
 sudo scripts/runtime/cell-host.sh upgrade --release-bundle kodus-cell-v1.5.0.tar

@@ -14,6 +14,10 @@
 #             Installs another cell release beside the current one and restarts on it.
 #   rollback  Restarts on the release installed before the current one (by hand;
 #             see "upgrade options" for the automatic one).
+#   install   [--profile <p>] --fleet-bootstrap FILE [options below]
+#             A fleet host image (a cell base): everything `install` does except
+#             to enroll and to start the cell, which enrolls itself at first boot.
+#   seal      Makes an installed fleet host safe to snapshot (see "fleet hosts").
 #   rotate-local-pki   Re-issues the egress, injector and observer certificates.
 #   status    The units, the release, the cell id and the agent's metrics.
 #   backup    --out FILE   The cell's identity, local PKI, config and bake catalog.
@@ -65,6 +69,25 @@
 #   --dry-run           print what would change the host (Docker, systemd,
 #                       runsc install, cell register) instead of doing it
 #
+# fleet hosts (docs/runtime/host-providers.md section 8; kodus-ai):
+#   install --fleet-bootstrap FILE installs gVisor, the cell release, the
+#   configuration and every unit as `install --bundle` does, but registers
+#   nothing, generates no certificate and starts nothing. The hub URL and the
+#   hub CA come from FILE at first boot: the host's provider writes it (boat:
+#   /tmp/kodus-enroll.json; JSON hubUrl, hubCa, token) before the host is
+#   ready, and kodus-cell-enroll.service waits for it (--wait-timeout, default
+#   300 s), runs `cell register -bootstrap FILE` (which deletes it once the hub
+#   answered) and writes the cell's local PKI and its id; the injector, the
+#   egress and the cell start only after that. A host with an identity skips
+#   it. No --bundle, --token-file or secret is taken: the image holds no
+#   identity and no OpenBao AppRole, so its injector runs without a secret
+#   store (claims with org secrets are not served by it).
+#   seal stops the cell and removes the identity, the local PKI (keys, policy
+#   key, certificates), the cell id, the bootstrap file and the files the cell
+#   left in /tmp, then arms the first-boot enrollment again. The release, gVisor,
+#   Docker's images and the work directory stay. Run it as the last step before
+#   the host is saved as an image.
+#
 # upgrade options:
 #   --from DIR          the release's signed files (SHA256SUMS, SHA256SUMS.sig,
 #                       RELEASE-INDEX and its signature, <command>-linux-<arch>),
@@ -92,7 +115,8 @@
 #   --cell-image, --cell-bin-dir copy the binaries without a signature check
 #                       and without the automatic rollback.
 #
-# Test hooks (never needed on a real host): KODUS_CELL_ROOT (a prefix for
+# Test hooks (never needed on a real host): KODUS_CELL_WAIT_STEP (seconds
+# between looks at the bootstrap file), KODUS_CELL_ROOT (a prefix for
 # every path written), KODUS_CELL_DOCKER, KODUS_CELL_SYSTEMCTL,
 # KODUS_CELL_KVM_DEVICE, KODUS_CELL_CGROUP_ROOT, KODUS_CELL_SYSTEMD_RUN,
 # KODUS_CELL_NOW (epoch seconds the release index is checked at), KODUS_CELL_ARCH.
@@ -117,6 +141,14 @@ OPT="$PREFIX$OPT_R"
 UNITS="$PREFIX/etc/systemd/system"
 REAPER_ENV="$PREFIX/etc/kodus/cell-reaper.env"
 LOCAL_BIN="$PREFIX/usr/local/bin"
+FLEET_ENROLL_UNIT=kodus-cell-enroll.service
+FLEET_DROPIN=10-fleet-enroll.conf
+FLEET_DROPIN_UNITS="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service"
+FLEET_DEFAULT_BOOTSTRAP=/tmp/kodus-enroll.json
+# What cell.yaml names until the host enrolls (the real URL comes from the bootstrap file).
+FLEET_HUB_PLACEHOLDER=wss://not-enrolled.invalid/cells
+HOST_DIR_R=/opt/kodus-cell/host
+HOST_DIR="$PREFIX$HOST_DIR_R"
 UNIT_NAMES="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer kodus-cell-update-watch.service kodus-cell-update-watch.timer"
 # What `cell update` leaves for the watch while a new release is on probation
 # (kodus-ai apps/runtime-cell/internal/cellupdate watch.go).
@@ -143,12 +175,15 @@ EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPU
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 THIN_POOL='' RUNTIME_CLASS=gvisor MIN_FREE_GB=20
 FROM='' ROLLBACK_WINDOW=10m RELEASE_BUNDLE='' REGISTRY_MIRROR=''
+FLEET_BOOTSTRAP='' WAIT_TIMEOUT=300
 UPDATE_EXTRA=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --profile) PROFILE=${2:?}; shift 2 ;;
         --bundle) BUNDLE=${2:?}; shift 2 ;;
         --token-file) TOKEN_FILE=${2:?}; shift 2 ;;
+        --fleet-bootstrap) FLEET_BOOTSTRAP=${2:?}; shift 2 ;;
+        --wait-timeout) WAIT_TIMEOUT=${2:?}; shift 2 ;;
         --release) RELEASE=${2:?}; shift 2 ;;
         --cell-image) CELL_IMAGE_ARG=${2:?}; shift 2 ;;
         --cell-bin-dir) CELL_BIN_DIR=${2:?}; shift 2 ;;
@@ -1110,6 +1145,138 @@ start_units() {
     run "$SYSTEMCTL" start kodus-cell-reaper.timer kodus-cell-update-watch.timer
 }
 
+# --- fleet hosts --------------------------------------------------------------
+# install_fleet_units: the first-boot enrollment unit, the drop-ins that make
+# the cell's units wait for it, and the copy of this script the unit runs
+# (fleet-wait, fleet-finish) and an operator runs for `seal`.
+install_fleet_units() {
+    local u d
+    mkdir -p "$UNITS" "$HOST_DIR"
+    sed "s|@BOOTSTRAP@|$FLEET_BOOTSTRAP|g" "$RT_DATA/cell/systemd/$FLEET_ENROLL_UNIT" >"$UNITS/$FLEET_ENROLL_UNIT"
+    chmod 644 "$UNITS/$FLEET_ENROLL_UNIT"
+    for u in $FLEET_DROPIN_UNITS; do
+        d="$UNITS/$u.d"
+        mkdir -p "$d"
+        cp "$RT_DATA/cell/systemd/fleet-enroll.conf" "$d/$FLEET_DROPIN"
+        chmod 644 "$d/$FLEET_DROPIN"
+    done
+    for u in cell-host.sh lib.sh; do
+        [ "$RT_SCRIPTS_DIR/$u" -ef "$HOST_DIR/$u" ] || cp "$RT_SCRIPTS_DIR/$u" "$HOST_DIR/$u"
+        chmod 755 "$HOST_DIR/$u"
+    done
+}
+
+# fleet_enable_units: enabled for the next boot, none started: the host enrolls
+# first (the reaper and the update watch are enabled when it has).
+fleet_enable_units() {
+    run "$SYSTEMCTL" daemon-reload
+    run "$SYSTEMCTL" enable "$FLEET_ENROLL_UNIT" kodus-cell.target kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service
+}
+
+# fleet_json_string FILE KEY: a plain string value of the bootstrap file (the
+# hub URL has no escapes; the CA, which has, is never read here).
+fleet_json_string() {
+    tr -d '\n' <"$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p"
+}
+
+# fleet_wss URL: the cell's hub address from the bootstrap's (an https base, or wss).
+fleet_wss() {
+    local hp=${1#*://}
+    printf 'wss://%s/cells' "${hp%%/*}"
+}
+
+# cmd_fleet_wait: waits, bounded, for the provider's bootstrap file and keeps
+# the hub's address (not a secret) for fleet-finish: register deletes the file.
+cmd_fleet_wait() {
+    [ -n "$FLEET_BOOTSTRAP" ] || rt_die "--fleet-bootstrap FILE is required"
+    case "$WAIT_TIMEOUT" in '' | *[!0-9]*) rt_die "--wait-timeout $WAIT_TIMEOUT: a whole number of seconds" ;; esac
+    local f="$PREFIX$FLEET_BOOTSTRAP" waited=0 hub=''
+    while :; do
+        # A file the provider is still writing has no hubUrl yet.
+        [ ! -s "$f" ] || hub=$(fleet_json_string "$f" hubUrl)
+        [ -z "$hub" ] || break
+        [ "$waited" -lt "$WAIT_TIMEOUT" ] || rt_die "no bootstrap file at $FLEET_BOOTSTRAP after ${WAIT_TIMEOUT}s: the host's provider writes it (JSON hubUrl, hubCa, token) before the host is ready"
+        sleep "${KODUS_CELL_WAIT_STEP:-1}"
+        waited=$((waited + 1))
+    done
+    umask 077
+    mkdir -p "$ETC"
+    fleet_wss "$hub" >"$ETC/fleet-hub-url"
+    rt_info "Bootstrap file found; hub $(cat "$ETC/fleet-hub-url")."
+}
+
+# replace_line FILE REGEX LINE: the first line matching REGEX becomes LINE.
+replace_line() {
+    local tmp
+    tmp=$(mktemp "$1.XXXXXX")
+    sed "s|$2|$3|" "$1" >"$tmp"
+    cat "$tmp" >"$1"
+    rm -f "$tmp"
+}
+
+# cmd_fleet_finish: after `cell register` wrote the identity, the rest of what
+# `install` writes with a registered cell: its id, the hub's address, the
+# local PKI (made here, on this host: an image never holds one) and the timers.
+cmd_fleet_finish() {
+    [ -s "$ETC/identity/cert.pem" ] || rt_die "no identity in $ETC_R/identity: cell register did not run"
+    [ -s "$ETC/fleet-hub-url" ] || rt_die "no $ETC_R/fleet-hub-url: fleet-wait did not run"
+    [ -s "$ETC/cell.env" ] || rt_die "no cell installed here ($ETC_R/cell.env)"
+    umask 077
+    CELL_ID=$(cell_id_of "$ETC/identity/cert.pem")
+    [ -n "$CELL_ID" ] || rt_die "the identity names no cell"
+    replace_line "$ETC/cell.yaml" '^hubUrl: .*' "hubUrl: $(cat "$ETC/fleet-hub-url")"
+    replace_line "$ETC/cell.env" '^CELL_ID=.*' "CELL_ID=$CELL_ID"
+    replace_line "$REAPER_ENV" '^CELL_ID=.*' "CELL_ID=$CELL_ID"
+    cp "$ETC/cell.env" "$PREFIX$(readlink "$OPT/current")/cell.env"
+    write_local_pki
+    rm -f "$ETC/fleet-hub-url"
+    # Last: the cell's units assert it (10-fleet-enroll.conf).
+    : >"$ETC/fleet-ready"
+    run "$SYSTEMCTL" enable kodus-cell-reaper.timer kodus-cell-update-watch.timer
+    run "$SYSTEMCTL" start --no-block kodus-cell-reaper.timer kodus-cell-update-watch.timer
+    rt_ok "Cell $CELL_ID enrolled; its units start next."
+}
+
+# cmd_seal: an installed fleet host made safe to snapshot.
+cmd_seal() {
+    require_root
+    [ -s "$UNITS/$FLEET_ENROLL_UNIT" ] || rt_die "this host was not installed with --fleet-bootstrap ($UNITS/$FLEET_ENROLL_UNIT is absent): sealed, it could not enroll again"
+    local cell boot rel f
+    cell=$(rt_env_get "$ETC/cell.env" CELL_ID)
+    boot=$(sed -n 's/^ExecStart=.* register -bootstrap \([^ ]*\) .*/\1/p' "$UNITS/$FLEET_ENROLL_UNIT")
+    boot=${boot:-$FLEET_DEFAULT_BOOTSTRAP}
+    run "$SYSTEMCTL" stop kodus-cell-update-watch.timer kodus-cell-reaper.timer kodus-cell.target kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service || true
+    run "$SYSTEMCTL" disable kodus-cell-update-watch.timer kodus-cell-reaper.timer || true
+    run "$DOCKER" rm -f "$EGRESS_NAME" "$INJECTOR_NAME" || true
+    run "$DOCKER" network rm "$ENFORCERS_NAME" || true
+    if [ -n "$cell" ] && [ "$DRY_RUN" = 0 ]; then
+        "$DOCKER" ps -aq --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" rm -f -v >/dev/null 2>&1 || true
+        "$DOCKER" network ls -q --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" network rm >/dev/null 2>&1 || true
+    fi
+    # The identity and everything made on this host with it (write_local_pki):
+    # the local CA, the leaves it signed, the policy key, the injector CA.
+    run rm -rf "$ETC/identity" "$ETC/egress" "$ETC/injector" "$ETC/observer-server"
+    run rm -f "$ETC"/local-ca.* "$ETC"/observer-client-* "$ETC"/policy.*.pem "$ETC/trust.pem" "$ETC/fleet-hub-url" "$ETC/fleet-ready"
+    # The token, if the provider's file is still there, and what the cell wrote in /tmp.
+    run rm -f "$PREFIX$boot"
+    for f in "$PREFIX"/tmp/kodus-*; do
+        [ ! -e "$f" ] || run rm -rf "$f"
+    done
+    # The settings go back to before the enrollment, so a host made from the
+    # image names no cell and no hub until it enrolls.
+    if [ "$DRY_RUN" = 0 ]; then
+        replace_line "$ETC/cell.yaml" '^hubUrl: .*' "hubUrl: $FLEET_HUB_PLACEHOLDER"
+        replace_line "$ETC/cell.env" '^CELL_ID=.*' 'CELL_ID='
+        replace_line "$REAPER_ENV" '^CELL_ID=.*' 'CELL_ID='
+        for rel in "$OPT"/releases/*/cell.env; do
+            [ ! -f "$rel" ] || replace_line "$rel" '^CELL_ID=.*' 'CELL_ID='
+        done
+    fi
+    run "$SYSTEMCTL" reset-failed "$FLEET_ENROLL_UNIT" || true
+    rt_ok "Host sealed: no identity, token or local key on it. Release ${cell:+of cell $cell }and gVisor kept; it enrolls itself at first boot from $boot. Save it now."
+    rt_info "Revoke the cell it was in Kodus if it was enrolled: POST /runtime/cells/${cell:-<id>}/revoke."
+}
+
 resolve_images() {
     [ -n "$RELEASE" ] || RELEASE=unreleased
     HOLDER_IMAGE=$(cell_ref holder)
@@ -1143,7 +1310,8 @@ resolve_images() {
 }
 
 require_root() {
-    [ "$(id -u)" = 0 ] || [ "$DRY_RUN" = 1 ] || rt_die "run as root: the cell host install changes Docker's runtimes, /etc and systemd"
+    # KODUS_CELL_ROOT (a test prefix) is never a real host.
+    [ "$(id -u)" = 0 ] || [ "$DRY_RUN" = 1 ] || [ -n "$PREFIX" ] || rt_die "run as root: the cell host install changes Docker's runtimes, /etc and systemd"
 }
 
 # resolve_profile: auto becomes the profile this host can install. Only
@@ -1174,8 +1342,15 @@ cmd_install() {
     require_root
     resolve_profile
     settings_defaults
-    load_bundle
-    [ -n "$BUNDLE" ] || rt_die "--bundle is required (runtime/state/cell-host/ of the control plane)"
+    if [ -n "$FLEET_BOOTSTRAP" ]; then
+        # The image holds no identity and no secret of the control plane: the
+        # bundle (the OpenBao AppRole) and a token are for a host that enrolls now.
+        [ -z "$BUNDLE$TOKEN_FILE${KODUS_CELL_REGISTRATION_TOKEN:-}" ] || rt_die "--fleet-bootstrap installs a host that enrolls at first boot: no --bundle, --token-file or KODUS_CELL_REGISTRATION_TOKEN (the image holds no identity or OpenBao AppRole)"
+        case "$FLEET_BOOTSTRAP" in /*) ;; *) rt_die "--fleet-bootstrap $FLEET_BOOTSTRAP: an absolute path (boat: $FLEET_DEFAULT_BOOTSTRAP)" ;; esac
+    else
+        load_bundle
+        [ -n "$BUNDLE" ] || rt_die "--bundle is required (runtime/state/cell-host/ of the control plane), or --fleet-bootstrap FILE for a fleet host image"
+    fi
     case "$PROFILE" in
         docker-gvisor) ;;
         docker-firecracker)
@@ -1190,7 +1365,7 @@ cmd_install() {
             ;;
         *) rt_die "--profile is required: docker-gvisor, docker-firecracker or kubernetes" ;;
     esac
-    [ -n "$HUB_URL" ] || rt_die "the bundle names no HUB_URL"
+    [ -n "$FLEET_BOOTSTRAP" ] || [ -n "$HUB_URL" ] || rt_die "the bundle names no HUB_URL"
     prepare_release_bundle install
     run_checks docker-gvisor skip-runsc
     report "docker-gvisor (before runsc)" || exit 1
@@ -1203,10 +1378,21 @@ cmd_install() {
     resolve_images
     umask 077
     mkdir -p "$ETC" "$OPT/releases"
-    cp "$HUB_CA" "$ETC/hub-ca.pem"
+    [ -n "$FLEET_BOOTSTRAP" ] || cp "$HUB_CA" "$ETC/hub-ca.pem"
     install_binaries "$CELL_SOURCE"
     activate_release
     build_observer_image
+    if [ -n "$FLEET_BOOTSTRAP" ]; then
+        # Not enrolled: no registration, no certificate, no cell id, nothing started.
+        HUB_URL=$FLEET_HUB_PLACEHOLDER CELL_ID=''
+        write_config
+        install_fleet_units
+        fleet_enable_units
+        [ -z "$RELEASE_BUNDLE" ] || [ "$DRY_RUN" = 1 ] || save_bundle_index
+        rt_ok "Fleet host installed (release $RELEASE, $(readlink "$OPT/current")); not enrolled, nothing started."
+        rt_info "It enrolls at first boot from $FLEET_BOOTSTRAP (kodus-cell-enroll.service). Before saving it as an image: $HOST_DIR_R/cell-host.sh seal"
+        return 0
+    fi
     register_cell
     write_local_pki
     write_config
@@ -1337,6 +1523,10 @@ cmd_uninstall() {
     fi
     local u
     for u in $UNIT_NAMES; do run rm -f "$UNITS/$u"; done
+    # A fleet host's enrollment unit and the drop-ins that wait for it.
+    run "$SYSTEMCTL" disable --now "$FLEET_ENROLL_UNIT" || true
+    run rm -f "$UNITS/$FLEET_ENROLL_UNIT"
+    for u in $FLEET_DROPIN_UNITS; do run rm -rf "$UNITS/$u.d"; done
     run "$SYSTEMCTL" daemon-reload
     if [ "$PURGE" = 1 ]; then
         run rm -rf "$ETC" "$OPT" "$WORKDIR" "$REAPER_ENV"
@@ -1360,6 +1550,9 @@ fi
 case "$COMMAND" in
     check) cmd_check ;;
     install) cmd_install ;;
+    seal) cmd_seal ;;
+    fleet-wait) cmd_fleet_wait ;;
+    fleet-finish) cmd_fleet_finish ;;
     upgrade) cmd_upgrade ;;
     rollback) cmd_rollback ;;
     rotate-local-pki) cmd_rotate ;;

@@ -224,5 +224,18 @@ t "uninstall removes the enforcers network (dry run)" sh -c "$CH uninstall --dry
 t "uninstall --remove-runsc removes gvisor-bin/ with runsc (dry run)" sh -c "$CH uninstall --remove-runsc --dry-run | grep -qF '[dry-run] rm -rf /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1 /usr/local/bin/gvisor-bin'"
 t "nothing removed by the dry run" test -s /etc/kodus/cell/cell.yaml
 
+echo "== install --fleet-bootstrap --dry-run (a cell base: installed, never enrolled)"
+rm -rf /etc/kodus /opt/kodus-cell /etc/systemd/system/kodus-cell*
+t "fleet install --dry-run succeeds" sh -c "STUB_RUNTIMES='$R' $CH install --profile docker-gvisor --fleet-bootstrap /tmp/kodus-enroll.json ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/fleet.log 2>&1 || { tail -20 /tmp/fleet.log; exit 1; }"
+t "it registers nothing" sh -c '! grep -q "cell register" /tmp/fleet.log'
+t "it starts nothing (units enabled for the next boot)" sh -c '! grep -qE "restart|start " /tmp/fleet.log && grep -q "\[dry-run\] systemctl enable kodus-cell-enroll.service kodus-cell.target" /tmp/fleet.log'
+t "no identity, no certificate, no local key, no cell id" sh -c '[ ! -e /etc/kodus/cell/identity ] && [ ! -e /etc/kodus/cell/local-ca.pem ] && [ ! -e /etc/kodus/cell/policy.key.pem ] && grep -qx CELL_ID= /etc/kodus/cell/cell.env'
+t "cell.yaml has no hub until it enrolls" has "hubUrl: wss://not-enrolled.invalid/cells" /etc/kodus/cell/cell.yaml
+t "no OpenBao AppRole on the image" sh -c '! grep -q openbao /etc/kodus/cell/cell.env && [ ! -e /etc/kodus/cell/injector ]'
+t "the enroll unit and the drop-ins are written" sh -c 'grep -q "register -bootstrap /tmp/kodus-enroll.json -out /etc/kodus/cell/identity" /etc/systemd/system/kodus-cell-enroll.service && for u in kodus-cell-injector kodus-cell-egress kodus-cell; do test -s /etc/systemd/system/$u.service.d/10-fleet-enroll.conf || exit 1; done'
+t "the host keeps a copy of the script for the enroll unit and seal" test -x /opt/kodus-cell/host/cell-host.sh
+t "systemd-analyze verify accepts the enroll unit and the waiting units" sh -c 'cd /etc/systemd/system && systemd-analyze verify kodus-cell-enroll.service kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service 2>&1 | grep -v "^$" | grep -iE "kodus-cell-enroll|10-fleet" ; ! systemd-analyze verify kodus-cell-enroll.service 2>&1 | grep -qiE "unknown (key|section)|failed to parse|syntax"'
+t "fleet install refuses a bundle" fails_with "no --bundle, --token-file" $CH install --profile docker-gvisor --fleet-bootstrap /tmp/kodus-enroll.json --bundle $BUNDLE --dry-run
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
