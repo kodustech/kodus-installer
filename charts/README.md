@@ -284,7 +284,7 @@ neither works through a transaction-mode pooler. The chart wires both:
   the pooler and PostgreSQL, put a full direct connection string in
   `existingSecret` and name its key in `directUrlKey` instead of `directHost`.
 
-It needs a Kodus release later than 2.2.12 in every service's image: `imageTag`,
+It needs Kodus 2.2.13 or later in every service's image: `imageTag`,
 and any `services.<name>.image.tag` or `image.digest` you set, which win over
 it. 2.2.12 and earlier ignore the direct connection, so migrations, LISTEN and
 locks would go through the pooler. Setting the direct connection also moves
