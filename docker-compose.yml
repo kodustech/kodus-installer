@@ -178,18 +178,18 @@ services:
     restart: unless-stopped
 
   rabbitmq:
-    # Pre-built image bundling the rabbitmq_delayed_message_exchange plugin
-    # (required by Kodus workflow delayed retries — see kodus-ai issue #873).
-    # Published by kodus-ai .github/workflows/rabbitmq-build-push.yml: base
-    # digest-pinned, plugin/rabbitmqadmin SHA256-verified, Trivy-scanned, and
-    # it provisions both the kodus-ai and kodus-ast vhosts. Pinned to a fixed
-    # tag rather than :latest because this image tracks the RabbitMQ + plugin
-    # version, not the Kodus release. A change to the image (including its
-    # rabbitmq.conf) ships under a new tag (-kodus.N) bumped here: `up` only
-    # pulls a tag it does not have, so a republished tag never reaches an
-    # existing install. The local docker/rabbitmq/ build context is kept as a
-    # fallback but is no longer used.
-    image: ${KODUS_REGISTRY:-ghcr.io/kodustech}/kodus-rabbitmq:4.2.2-kodus.1
+    # Pre-built RabbitMQ 4.3 image that provisions both the kodus-ai and
+    # kodus-ast vhosts. No delayed-message plugin: Kodus retries through TTL
+    # wait queues since kodus-ai #1663, so it needs a Kodus release that has
+    # that change. Published by kodus-ai .github/workflows/rabbitmq-build-push.yml
+    # (base digest-pinned, Trivy-scanned). Pinned to a fixed tag rather than
+    # :latest because this image tracks the RabbitMQ version, not the Kodus
+    # release. A change to the image (including its rabbitmq.conf) ships under
+    # a new tag (-kodus.N) bumped here: `up` only pulls a tag it does not have,
+    # so a republished tag never reaches an existing install. Upgrading in
+    # place from 4.2.2-kodus keeps queues and messages. The local
+    # docker/rabbitmq/ build context is kept as a fallback but is no longer used.
+    image: ${KODUS_REGISTRY:-ghcr.io/kodustech}/kodus-rabbitmq:4.3.8-kodus.1
     container_name: rabbitmq-prod
     hostname: ${RABBITMQ_HOSTNAME:-rabbitmq}
     ports:

@@ -14,8 +14,7 @@
 #
 #   Postgres : the `vector` (pgvector) extension must be available.
 #              Create a dedicated database + user for Kodus.
-#   RabbitMQ : enable the delayed-message plugin and create the vhost:
-#                rabbitmq-plugins enable rabbitmq_delayed_message_exchange
+#   RabbitMQ : any 4.x broker, no plugin needed. Create the vhost:
 #                rabbitmqctl add_vhost kodus-ai
 #                rabbitmqctl set_permissions -p kodus-ai <user> ".*" ".*" ".*"
 #              and set consumer_timeout = 7200000 in rabbitmq.conf (the 30 min

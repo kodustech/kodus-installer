@@ -187,9 +187,10 @@ services:
     restart: unless-stopped
 
   rabbitmq:
-    # Pre-built image bundling the rabbitmq_delayed_message_exchange plugin
-    # (required by Kodus workflow delayed retries — see kodus-ai issue #873).
-    image: ${KODUS_REGISTRY:-ghcr.io/kodustech}/kodus-rabbitmq:4.2.2-kodus.1
+    # Pre-built RabbitMQ 4.3 image with the kodus-ai and kodus-ast vhosts. No
+    # delayed-message plugin: Kodus retries through TTL wait queues since
+    # kodus-ai #1663, so it needs a Kodus release that has that change.
+    image: ${KODUS_REGISTRY:-ghcr.io/kodustech}/kodus-rabbitmq:4.3.8-kodus.1
     container_name: rabbitmq-prod
     hostname: ${RABBITMQ_HOSTNAME:-rabbitmq}
     expose:

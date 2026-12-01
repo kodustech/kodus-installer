@@ -249,7 +249,7 @@ Operators for `mode: operator`:
   where your operator runs: an operator that cannot read instance status
   cannot fail over.
 - RabbitMQ → **RabbitMQ Cluster Operator** (`rabbitmq.com`). Uses the pre-built
-  `kodus-rabbitmq` image (plugin + vhosts baked in).
+  `kodus-rabbitmq` image (vhosts baked in).
 - MongoDB → **MongoDB Community Operator** (`mongodbcommunity.mongodb.com`).
 
 ### PostgreSQL behind a connection pooler (PgBouncer)
@@ -321,9 +321,8 @@ vanilla install does NOT have them, and Kodus fails confusingly without them):
 
 - **Postgres** — the `vector` (pgvector) extension must be available (managed
   PG: enable it; self-managed: install the package). Give Kodus a dedicated DB.
-- **RabbitMQ** — enable the delayed-message plugin and create the two vhosts:
+- **RabbitMQ** — any 4.x broker, no plugin needed. Create the two vhosts:
   ```bash
-  rabbitmq-plugins enable rabbitmq_delayed_message_exchange
   rabbitmqctl add_vhost kodus-ai   && rabbitmqctl add_vhost kodus-ast
   rabbitmqctl set_permissions -p kodus-ai  <user> ".*" ".*" ".*"
   rabbitmqctl set_permissions -p kodus-ast <user> ".*" ".*" ".*"
@@ -435,7 +434,7 @@ ghcr.io/kodustech/kodus-ai-api
 ghcr.io/kodustech/kodus-ai-worker
 ghcr.io/kodustech/kodus-ai-webhook
 ghcr.io/kodustech/kodus-mcp-manager       # only if mcp-manager.enabled
-ghcr.io/kodustech/kodus-rabbitmq:4.2.2-kodus.1
+ghcr.io/kodustech/kodus-rabbitmq:4.3.8-kodus.1
 pgvector/pgvector:pg16                     # bundled Postgres
 mongo:8                                    # bundled Mongo
 busybox:1.37.0                             # wait-for-deps init
@@ -446,8 +445,8 @@ busybox:1.37.0                             # wait-for-deps init
 pull-through / project-mirror layout used by Harbor, Zarf, and most air-gapped
 registries. Notes:
 
-- The chart pulls **no** plugins/binaries at runtime — the RabbitMQ plugin and
-  vhosts are baked into `kodus-rabbitmq`, and the `kodus-common` dependency is
+- The chart pulls **no** plugins/binaries at runtime — the RabbitMQ vhosts are
+  baked into `kodus-rabbitmq`, and the `kodus-common` dependency is
   vendored (`helm dependency build` needs no registry beyond the mirror).
 - `operator` mode also honors `global.imageRegistry` for the CNPG / RabbitMQ CR
   images — but the operators themselves must be mirrored and installed separately.

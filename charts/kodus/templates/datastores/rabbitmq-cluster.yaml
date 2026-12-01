@@ -1,7 +1,7 @@
 {{- if eq .Values.rabbitmq.mode "operator" }}
 {{/*
 RabbitmqCluster. Requires the rabbitmq-cluster-operator pre-installed. The
-pre-built Kodus image bakes in the delayed_message_exchange plugin and the
+pre-built Kodus image (RabbitMQ 4.3, no plugins needed) bakes in the
 kodus-ai / kodus-ast vhosts. The operator auto-creates:
   - Service {{ .Release.Name }}-rabbitmq              (port 5672)
   - Secret  {{ .Release.Name }}-rabbitmq-default-user (keys: username, password)
