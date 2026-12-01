@@ -10,6 +10,114 @@ upgrade. See [Releasing the chart](README.md#releasing-the-chart).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+Only versions published to the registry are listed. A version merged but never
+published (0.2.3 to 0.2.7, 0.3.0, 0.3.1, 0.3.3, 0.3.5, 0.3.6) is folded into the
+next published one.
+
+## [0.4.1] — 2026-11-30 · Kodus 2.2.13
+
+Patch: only the Kodus release moved. No chart templates changed.
+
+### Changed
+
+- `appVersion` / `imageTag` → `2.2.13`, the first Kodus release that reads the
+  direct connection. This is the first chart version that can turn on
+  `postgres.operator.pooler` or `postgres.external.directHost` without overriding
+  `imageTag`.
+- The README's pooler section names the minimum release and the upgrade order:
+  scale `api`, `worker`, `worker-analytics` and `webhooks` to 0, upgrade, then
+  scale them back (#87).
+
+## [0.4.0] — 2026-11-26 · Kodus 2.2.12
+
+### Added
+
+- Kodus behind a PostgreSQL pooler (#82): `postgres.operator.pooler` adds a
+  CloudNativePG `Pooler`; `postgres.external.directHost` / `directPort` /
+  `directUrlKey` send migrations, LISTEN and locks straight to PostgreSQL when you
+  run your own PgBouncer. It needs Kodus 2.2.13, and Kodus 2.2.12, which this
+  version pins, ignores the direct connection: use chart 0.4.1.
+
+### Fixed
+
+- The default-deny NetworkPolicy hid the CloudNativePG instances from the
+  operator, so failover broke on CNIs that enforce policies (#82).
+- `doctor-k8s.sh` no longer reports OK when the review checks did not run, and it
+  reports crash loops, OOM kills and RabbitMQ alarms. The support bundle redacts
+  every file (#84).
+
+## [0.3.7] — 2026-11-24 · Kodus 2.2.12
+
+Covers 0.3.5 and 0.3.6, which were merged but never published (#83).
+
+### Added
+
+- `nodeSelector`, `tolerations`, `affinity` and `topologySpreadConstraints`, at
+  the top level and per workload (#77).
+- `mongodb.external.uriKey`: pods read `MONGODB_URI` (e.g. `mongodb+srv://`) from
+  the existing Secret (#77).
+- `migrations.annotations` on the migration Job, e.g. for an Argo CD sync hook,
+  and `<store>.bundled.existingSecret` for the bundled data stores (#77).
+
+### Changed
+
+- `appVersion` / `imageTag` → `2.2.11`, then `2.2.12`.
+
+### Fixed
+
+- `chart-release.yml` publishes, signs and tags `chart-vX.Y.Z` when a version bump
+  lands on `main`. It used to wait for a tag pushed by hand, which is how 0.3.5
+  and 0.3.6 were skipped (#83).
+
+## [0.3.4] — 2026-11-09 · Kodus 2.2.10
+
+Patch: `appVersion` / `imageTag` → `2.2.9` (0.3.3), then `2.2.10`.
+
+## [0.3.2] — 2026-10-29 · Kodus 2.2.7
+
+### Added
+
+- `extraEnv` and `extraEnvFrom` on the app services, the migration Job and the
+  bundled PostgreSQL, MongoDB and RabbitMQ, and configurable `emptyDir` limits
+  (#68).
+
+### Changed
+
+- `appVersion` / `imageTag` → `2.2.7`.
+
+## [0.2.10] — 2026-10-27 · Kodus 2.2.6
+
+### Fixed
+
+- The bundled RabbitMQ is pinned to `kodus-rabbitmq:4.2.2-kodus.1`, which sets
+  `consumer_timeout = 7200000`. With the 30 min default, long reviews died with
+  `PRECONDITION_FAILED`. An external broker needs the same setting (#67).
+
+## [0.2.9] — 2026-10-24 · Kodus 2.2.6
+
+### Fixed
+
+- `API_GITHUB_PRIVATE_KEY` and `API_GITHUB_CLIENT_SECRET` reach the pods. #56 set
+  out to do this, but its merge carried only the version bump, so GitHub App
+  authentication kept failing with "GitHub App is not configured" (#62).
+
+## [0.2.8] — 2026-10-23 · Kodus 2.2.6
+
+Covers 0.2.3 to 0.2.7, which were never published.
+
+### Changed
+
+- `appVersion` / `imageTag` → `2.1.31`, `2.2.4`, `2.2.5`, then `2.2.6`.
+- The bundled MongoDB is pinned to `mongo:8.3.13`, what the floating `mongo:8`
+  resolved to, so no install moves backwards. MongoDB 8.3 does not start on Linux
+  kernels 6.19+ (SERVER-121912): on those nodes set
+  `mongodb.bundled.image=mongo:8.2.11`. `doctor-k8s.sh` flags it (#64, #66).
+
+### Fixed
+
+- `values-dev.yaml` gives the API 1Gi: Kodus 2.2.6 peaks at ~575Mi while booting
+  and was OOMKilled at 512Mi (#64).
+
 ## [0.2.2] — 2026-07-30 · Kodus 2.1.28
 
 Fixes a shutdown bug and exposes the settings around it. The Kodus release is unchanged.

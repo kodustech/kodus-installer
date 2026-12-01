@@ -62,7 +62,7 @@ keys go in the **same** `API_OPEN_AI_API_KEY` slot — Kodus picks the SDK from 
 model id. Not required to boot, but no reviews run without it.
 
 **Version pinning.** `IMAGE_TAG` selects the Kodus version for every app image
-(defaults to `latest` — pin a real tag like `2.1.24` in production).
+(defaults to `latest` — pin a real tag like `2.2.13` in production).
 
 **MongoDB observability.** Docker Compose installations default
 `OBSERVABILITY_MONGO_ENABLED` to `false` because the exporter persists logs and
