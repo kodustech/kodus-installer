@@ -62,7 +62,7 @@ keys go in the **same** `API_OPEN_AI_API_KEY` slot — Kodus picks the SDK from 
 model id. Not required to boot, but no reviews run without it.
 
 **Version pinning.** `IMAGE_TAG` selects the Kodus version for every app image
-(defaults to `latest` — pin a real tag like `2.1.24` in production).
+(defaults to `latest` — pin a real tag like `2.2.13` in production).
 
 **MongoDB observability.** Docker Compose installations default
 `OBSERVABILITY_MONGO_ENABLED` to `false` because the exporter persists logs and
@@ -126,7 +126,7 @@ endpoints: the pooler for queries, and PostgreSQL itself (the current primary)
 for migrations and the LISTEN connection that carries live events between api
 and worker. Neither works through a transaction-mode pooler.
 
-It needs a Kodus release later than 2.2.12 in `IMAGE_TAG`: 2.2.12 and earlier
+It needs Kodus 2.2.13 or later in `IMAGE_TAG`: 2.2.12 and earlier
 ignore the direct connection, so migrations, LISTEN and locks would go through
 the pooler. Setting the direct connection also moves Kodus's locks from session
 locks to rows, which containers still on the old settings do not see: run

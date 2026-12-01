@@ -32,7 +32,7 @@ Key variables to verify:
 
 | Variable | Example |
 |----------|---------|
-| `IMAGE_TAG` | Pin a release tag (e.g. `2.2.12`) or leave unset for `latest` |
+| `IMAGE_TAG` | Pin a release tag (e.g. `2.2.13`) or leave unset for `latest` |
 | `WEB_PORT` | `3000` |
 | `WEB_HOSTNAME_API` | `api` *(internal Docker service name; if using a public HTTPS URL instead, include the `https://` scheme)* |
 | `WEB_PORT_API` | `3001` *(or `443` when `WEB_HOSTNAME_API` uses `https://`)* |
