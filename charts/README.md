@@ -903,7 +903,7 @@ Changes to referenced Secrets/ConfigMaps require a rollout to reload environment
 
 ## Skill overrides
 
-Kodus agents read skill files (`SKILL.md`, `references/*`, `overrides/teams/<team>.md`)
+Kodus agents read skill files (`SKILL.md`, `references/*`, `overrides/teams/<teamId>.md`)
 from the image. `skills.overrides` replaces single files without building a custom
 image. Each key is a path under the skills directory, each value is the file text.
 
@@ -912,8 +912,8 @@ skills:
   overrides:
     business-rules-validation/SKILL.md: |
       Your custom skill instructions.
-    business-rules-validation/overrides/teams/payments.md: |
-      Extra rules for the payments team.
+    business-rules-validation/overrides/teams/550e8400-e29b-41d4-a716-446655440000.md: |
+      Extra rules for this team.
 ```
 
 - The path must be `<skill>/<file>` or deeper: no leading `/`, no empty, `.` or `..`
@@ -922,8 +922,9 @@ skills:
   file at a time, under `skills.mountPath` (default `/usr/src/app/libs/agents/skills`)
   into the services in `skills.services` (default `api`, `worker`, `worker-analytics`).
 - Files you do not list keep the content from the image.
-- `overrides/teams/<team>.md` is appended to the skill's `SKILL.md`; it does not
-  replace it. To replace the skill text, override `SKILL.md`.
+- Kodus looks up team overlays at `overrides/teams/<teamId>.md`. Replace the
+  example UUID with the team's actual Kodus ID. Kodus appends the team's
+  instructions to `SKILL.md`. To replace the base skill text, override `SKILL.md`.
 - Pods carry a `checksum/skills` annotation, so changing an override text restarts
   them. Without overrides the chart renders no ConfigMap, volume, mount or annotation.
 
