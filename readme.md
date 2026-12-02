@@ -79,13 +79,13 @@ Charts live in [`charts/`](charts/README.md).
 
 ```bash
 # Kubernetes (bundled data stores — one command, no operators, no clone):
-helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.2.0 \
+helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.4.1 \
   -n kodus --create-namespace   # + hosts — see charts/README.md
 ```
 
 The chart is signed; every release can be verified before you install it
 ([how](charts/README.md#verifying-what-youre-about-to-install)). The chart version
-fixes the Kodus release — `0.2.0` installs `2.1.27` — so `helm rollback` and
+fixes the Kodus release — `0.4.1` installs `2.2.13` — so `helm rollback` and
 `helm upgrade` mean something.
 
 > Landing here from the **GitHub package page**? Ignore its `docker pull` snippet.
@@ -126,7 +126,7 @@ Full product docs live at **[docs.kodus.io](https://docs.kodus.io)** (LLM-friend
 index: [llms.txt](https://docs.kodus.io/llms.txt)). Most useful for self-hosting:
 
 - **Architecture** — [services, networks & data flow](https://docs.kodus.io/how_to_deploy/en/kodus_architecture)
-- **Deploy** — [Production / VM](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/generic_vm) · [Local quickstart](https://docs.kodus.io/how_to_deploy/en/local_quickstart/orchestrator) · in this repo: [Docker Compose](docs/compose.md) · [Kubernetes / OpenShift](charts/README.md)
+- **Deploy** — [Production / VM](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/generic_vm) · [Local quickstart](https://docs.kodus.io/how_to_deploy/en/local_quickstart/orchestrator) · in this repo: [Docker Compose](docs/compose.md) · [Coolify](coolify/README.md) · [Kubernetes / OpenShift](charts/README.md)
 - **Operations** — [Updating](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/updating) · [Reverse proxy](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/reverse_proxy) · [Troubleshooting](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/troubleshooting) · [MCP manager](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/mcp_manager) · [Analytics worker](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/analytics_worker)
 - **Git providers** — [GitHub App](https://docs.kodus.io/how_to_deploy/en/platforms/github/github_app) · [GitHub webhook](https://docs.kodus.io/how_to_deploy/en/platforms/github/github_webhook) · [GitLab](https://docs.kodus.io/how_to_deploy/en/platforms/gitlab/gitlab_webhook) · [Bitbucket](https://docs.kodus.io/how_to_deploy/en/platforms/bitbucket/bitbucket_webhook) · [Azure DevOps](https://docs.kodus.io/how_to_deploy/en/platforms/azure_devops/azdevops_webhook) · [Forgejo](https://docs.kodus.io/how_to_deploy/en/platforms/forgejo/forgejo_webhook)
 - **LLM keys** — [BYOK (Bring Your Own Key)](https://docs.kodus.io/how_to_use/en/byok)
