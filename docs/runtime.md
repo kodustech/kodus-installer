@@ -17,6 +17,7 @@ flowchart LR
         api["api / worker"] -->|"sandbox, env sessions :3430 (internal)"| rw["runtime-worker"]
         rw -->|"mTLS :3411 (internal)"| hub["runtime-hub"]
         api -->|"write-only AppRole"| bao["runtime-openbao"]
+        hub -->|"hub AppRole: mints a token per claim"| bao
         hub --- pg[("Postgres: kodus_db, kodus_runtime, kodus_openbao")]
         bao --- pg
         rw --- mq[("RabbitMQ")]
@@ -28,7 +29,7 @@ flowchart LR
         m -->|"only way out"| eg
     end
     cell -->|"wss + mTLS :3410"| hub
-    inj -->|"read-only AppRole, TLS :8200"| bao
+    inj -->|"the claim's token (from the hub), TLS :8200"| bao
     cell -->|"evidence upload :3420"| rw
     browser["browser"] -->|"signed evidence URLs :3420"| rw
 ```
@@ -189,8 +190,9 @@ run `install.sh` again. With the Runtime installed, `scripts/install.sh` (the pr
   `--pg-sslmode require|verify-ca|disable`, with a warning.
 - `--git-api`: the Git API cells download tarballs from (default `https://api.github.com`; GitHub Enterprise:
   `https://<host>/api/v3`). It must be the same on every cell.
-- `--injector-org <organizationId>`: narrows the injector's OpenBao policy to one organization. Only before OpenBao's
-  first start: its self-initialization runs once.
+- `--hub-proxy-protocol-from <addresses or CIDRs>`: the TCP proxies in front of the hub's port 3410 that send a PROXY
+  header (`RUNTIME_HUB_PROXY_PROTOCOL_FROM`, comma-separated; kept across runs, `none` clears it). Default none: the
+  hub takes each peer's socket address.
 - `--sandbox-provider runtime`: sends the review's code sandbox to the cell (`SANDBOX_PROVIDER=runtime` for the API and
   the worker). Leave it for after the smoke check; until then `.env`'s choice stays.
 
@@ -198,7 +200,9 @@ What it does, in this order: checks the license ([License](#license)), pins the 
 generates the secrets and certificates (`scripts/runtime/generate.sh`), creates the Postgres roles and databases
 (`runtime-init`), the RabbitMQ user `kodus_runtime`, starts OpenBao, the hub (which applies the Runtime migrations),
 recreates the API and the worker with the Runtime env (the API applies the product migrations), applies the read
-grants once the tables exist, and starts the runtime-worker. A re-run (and `upgrade.sh`, which runs it) recreates the
+grants once the tables exist, and starts the runtime-worker. OpenBao's first start registers the AppRoles from the
+generated files, the admin one included: once `install.sh` is done, move
+`runtime/state/openbao/server/admin-secret-id` offline, next to the unseal key (it says so; see [OpenBao](#openbao)). A re-run (and `upgrade.sh`, which runs it) recreates the
 API and the worker only when their merged configuration changed (image, env, mounts), and says so before it does:
 Kodus is unavailable to its users while they start. `uninstall.sh` restarts them too, without the Runtime env.
 
@@ -217,8 +221,9 @@ revokes a pending token, and a registered cell is revoked from the Environments 
 
 ### 3. Cell host
 
-Copy `runtime/state/cell-host/` from the Kodus host to the cell host privately: it holds the injector's OpenBao
-credential (no CA key). Clone this repository there too, then:
+Copy `runtime/state/cell-host/` from the Kodus host to the cell host: the hub's and OpenBao's CAs and their
+addresses, no credential and no CA key (the cell's injector reads a claim's secrets with the token the hub mints for
+that claim). Clone this repository there too, then:
 
 ```bash
 sudo scripts/runtime/cell-host.sh check --bundle ./cell-host     # optional: what is missing
@@ -247,17 +252,24 @@ writes `/etc/kodus/cell/cell.yaml` and `cell.env`, and enables these units:
 
 | Unit | What |
 |---|---|
-| `kodus-cell-injector.service` | Credential injector, in a container on Docker's default bridge, control port `127.0.0.1:9445`; listens at `10.214.0.3:8443` on the internal `kodus-cell-enforcers` network and takes connections from the egress's address there only |
+| `kodus-cell-injector.service` | Credential injector, in a container on Docker's default bridge, control port `127.0.0.1:9445`; listens at `10.214.0.3:8443` on the internal `kodus-cell-enforcers` network and takes connections from the egress's address there only. Reads a claim's org secrets from OpenBao with the token the hub minted for that claim; holds no OpenBao identity |
 | `kodus-cell-egress.service` | Egress proxy, resolver (the same process: the proxy accepts exactly the addresses the resolver handed out) and the registry/Go mirror; control port `127.0.0.1:9443`; sends an org secret's host to the injector on `kodus-cell-enforcers` (`10.214.0.2`) |
 | `kodus-cell.service` | The agent, on the host as root; bound to the egress (claim networks are joined to that container) |
 | `kodus-cell-reaper.timer` | One reaper pass a minute: destroys every machine past its hard expiry, whatever anyone renews |
 | `kodus-cell.target` | The three services, restarted in order |
+| `kodus-cell.slice` | The three services run in it (`Slice=`); installed, never enabled or started on its own |
+
+The egress and the injector containers run as uid 65532 with no capability, no new privileges, a read-only root and
+bounded memory and tasks; each unit hands its own directory under `/etc/kodus/cell` (and the egress its mirror cache)
+to that uid before it starts, so `/etc/kodus/cell/egress` and `/etc/kodus/cell/injector` belong to 65532 on a running
+host. The units are kodus-ai's (`apps/runtime-cell/deploy/docker-gvisor`, vendored in `runtime/cell/systemd`);
+`cell-host.sh` fills their placeholders (`@DOCKER@`, `@WORKDIR@`, the slice's limits) and refuses one it does not know.
 
 What bounds the cell on a shared host:
 
 - The memory admission (above): the cell takes a claim only while its memory fits what the cell may commit.
 - Each claim's containers carry Docker memory and CPU limits of the claim's size (4 GB and 2 CPUs when it asks none).
-- `kodus-cell.slice`, when the cell release's units ship it: the cell's units together get `MemoryMax` (default: the
+- `kodus-cell.slice`: the cell's units together get `MemoryMax` (default: the
   memory the cell may commit), `CPUQuota` (default: 75% of the host's CPUs) and `TasksMax` (default 4096);
   `--slice-memory-max-mb`, `--slice-cpu-quota` and `--slice-tasks-max` change them, and `upgrade` keeps them. The
   slice holds the agent and the processes it starts; the claims' containers run under Docker's own cgroup, bounded by
@@ -318,11 +330,14 @@ API is not started: `KODUS_RUNTIME_TEST_NO_PRODUCT`).
 ## Upgrade
 
 ```bash
-sudo scripts/runtime/upgrade.sh --release <new product release> --backup-dir /backups/runtime-$(date +%F) --unseal-key-out /secure/unseal-$(date +%F).key
+sudo scripts/runtime/upgrade.sh --release <new product release> --openbao-admin-secret-id /secure/openbao-admin-secret-id \
+    --backup-dir /backups/runtime-$(date +%F) --unseal-key-out /secure/unseal-$(date +%F).key
 ```
 
-It waits for the claims in flight to end, stops the runtime-worker, backs up, then re-runs `install.sh`: the hub first
-(Runtime migrations, additive), the API (product migrations), the grants, the worker last. Then upgrade each cell to a
+It waits for the claims in flight to end, stops the runtime-worker, backs up, then re-runs `install.sh`: OpenBao, whose
+policies, claim token role and AppRole settings it re-applies with the admin AppRole (`openbao-admin.sh apply`:
+OpenBao's `initialize.hcl` only runs on an empty store), then the hub (Runtime migrations, additive), the API (product
+migrations), the grants, the worker last. It needs `curl` and `python3` on the Kodus host. Then upgrade each cell to a
 cell release of the same row of `runtime/compatibility.tsv`:
 
 ```bash
@@ -352,9 +367,10 @@ sudo scripts/runtime/backup.sh --out /backups/runtime --unseal-key-out /secure/o
   (passwords, CAs and keys, AppRole role ids, settings), `MANIFEST`.
 - The **unseal key** is written apart and the script refuses to put it inside `--out`. Keep it where the dumps are not:
   without it the vault dump cannot be read; with both, anyone can.
-- The **AppRole secret-ids** (the API's and the injector's: they log in to OpenBao) are not in `runtime-state.tar.gz`
-  either: they go to `<unseal-key-out>.credentials.tar.gz`, next to the unseal key, and travel with it. OpenBao's
-  `pgpass` is not saved: `install.sh` writes it again from `secrets.env`.
+- The **AppRole secret-ids** (the API's, the hub's, and the admin's while it is still in `runtime/state`: they log in
+  to OpenBao) are not in `runtime-state.tar.gz` either: they go to `<unseal-key-out>.credentials.tar.gz`, next to the
+  unseal key, and travel with it. The admin secret id normally lives offline already, next to the unseal key: keep it
+  there. OpenBao's `pgpass` is not saved: `install.sh` writes it again from `secrets.env`.
 - The product database (and its `runtime_secrets` metadata) is the product's own backup. `--with-evidence` adds the
   evidence volume (30 days of screenshots and logs).
 - Cell hosts: `cell-host.sh backup --out cell.tgz` saves the identity, local PKI, config and the bake catalog
@@ -364,6 +380,54 @@ Restore after the product database: `sudo scripts/runtime/restore.sh --from /bac
 /secure/openbao-unseal.key` (it reads `/secure/openbao-unseal.key.credentials.tar.gz` too; `--credentials <file>` when
 it was moved), then `sudo scripts/runtime/install.sh`. The restore refuses an archive entry that is not a regular file
 or a directory, and a credentials archive that holds anything but the secret-ids.
+
+## OpenBao
+
+OpenBao holds the organizations' secrets (`runtime-kv`). It initializes itself on its first start
+(`runtime/openbao/config/initialize.hcl`, vendored from kodus-ai): no root token survives and no recovery key exists.
+No standing identity reads a secret:
+
+| Identity | Files (`runtime/state/openbao/server/`) | What it can do |
+|---|---|---|
+| AppRole `kodus-runtime-api` | `api-role-id`, `api-secret-id` (mounted in the API) | write, replace and delete org secrets and environment credentials; never read them back |
+| AppRole `kodus-runtime-hub` | `hub-role-id`, `hub-secret-id` (mounted in the hub) | mint, per claim, a short-lived token bound to the claim's org (and its pinned environment credentials), and revoke it when the claim ends; reads no secret, writes no policy |
+| claim token | none: the hub hands it to the cell with the claim | read that claim's org secrets (or its pinned environment credentials), nothing else; orphan, not renewable, at most 6 hours |
+| AppRole `kodus-runtime-admin` | `admin-role-id`, `admin-secret-id` (offline after the first start) | break-glass: rotate or revoke the AppRoles' secret ids, revoke a token by accessor, re-apply the shipped policies; reads no secret |
+
+Cell hosts hold no OpenBao credential: no AppRole is made for an injector, and `generate.sh` has no
+`--injector-org`.
+
+**After the first start**, move `admin-secret-id` offline, next to the unseal key: OpenBao read it once and never
+reads it again, and it can rewrite the Runtime's policies. `generate.sh` never makes a new one for an existing
+OpenBao. `upgrade.sh --openbao-admin-secret-id <file>` brings it back for one run.
+
+**Break-glass** (`scripts/runtime/openbao-admin.sh`, vendored from kodus-ai; `curl` and `python3`; it prints no token
+or secret id):
+
+```bash
+export BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=runtime/state/openbao/ca.pem \
+    BAO_ADMIN_ROLE_ID_FILE=runtime/state/openbao/server/admin-role-id BAO_ADMIN_SECRET_ID_FILE=/secure/openbao-admin-secret-id
+admin() { sudo --preserve-env=BAO_ADDR,BAO_CACERT,BAO_ADMIN_ROLE_ID_FILE,BAO_ADMIN_SECRET_ID_FILE scripts/runtime/openbao-admin.sh "$@"; }
+# Rotate the hub's secret id: a new one to a file, deploy it, then end the others.
+admin rotate-secret-id kodus-runtime-hub /root/hub-secret-id.new
+sudo install -m 0640 -o root -g 60420 /root/hub-secret-id.new runtime/state/openbao/server/hub-secret-id
+sudo scripts/runtime/compose.sh up -d --force-recreate runtime-hub
+admin revoke-other-secret-ids kodus-runtime-hub /root/hub-secret-id.new.accessor
+# A leaked secret id, or a leaked token (a claim token, a hub or API session), by its accessor:
+admin revoke-secret-id-accessor kodus-runtime-api <accessor>
+admin revoke-token-accessor <accessor>
+# The admin's own secret id, after each use:
+admin rotate-secret-id kodus-runtime-admin /secure/openbao-admin-secret-id.new
+BAO_ADMIN_SECRET_ID_FILE=/secure/openbao-admin-secret-id.new admin revoke-other-secret-ids kodus-runtime-admin /secure/openbao-admin-secret-id.new.accessor
+```
+
+The API's secret id is rotated like the hub's, then `compose.sh up -d --force-recreate api`. `apply` re-applies the
+shipped policies, the claim token role and the AppRoles' settings; `upgrade.sh` runs it.
+
+**A state from before the admin AppRole** (`openbao/server/injector-role-id` and no `admin-role-id`): no identity can
+change that OpenBao, so `install.sh`, `generate.sh` and `upgrade.sh` refuse it. Re-create it: stop `runtime-openbao`,
+drop the database `kodus_openbao` (its org secrets are lost: the organizations enter them again), remove
+`runtime/state/openbao/server/injector-*` and `api-*`, run `install.sh`.
 
 ## Uninstall
 
@@ -386,7 +450,7 @@ or a directory, and a credentials archive that holds anything but the secret-ids
 | 3411 | runtime-hub, internal | runtime-worker only (compose network) | mTLS, worker CA, CN `runtime-worker` |
 | 3420 | runtime-worker evidence, on `127.0.0.1` (plain HTTP) | your TLS proxy, for cells (upload) and browsers (signed URLs) | your proxy; another bind only with `--evidence-insecure-http` |
 | 3430 | runtime-worker sandbox/env sessions | API, worker (compose network) | HMAC-signed requests |
-| 8200 | runtime-openbao | API (compose network), cell injectors | OpenBao CA |
+| 8200 | runtime-openbao | API and hub (compose network), cell injectors (with a claim's token), `openbao-admin.sh` | OpenBao CA |
 | 9443, 9445, 9466 | cell egress, injector, agent metrics (`--metrics-port`) | the agent, on the cell host's loopback; checked free before install | cell-local CA (the agent verifies them with it only, and the hub with the hub CA only) |
 
 RabbitMQ user `kodus_runtime` on the product vhost (set by `install.sh` on the bundled broker; on an external broker,
@@ -408,7 +472,8 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 | `runtime/state/` (gitignored, root's: directories 0700, files 0600) | yes | Everything generated: `secrets.env`, env files, `pki/`, `openbao/`, `cell-host/`. The files a container mounts (`pki/` but the worker CA key, `openbao/ca.pem`, `openbao/server/`, `openbao/policies/`) are 0640, group 60420, which the containers join with `group_add` and no login user is in |
 | `runtime/state/openbao/server/unseal.key` | the vault | OpenBao's static unseal key |
 | `runtime/compatibility.tsv`, `runtime/images.lock`, `runtime/gvisor.tsv` | no | What fits what, by digest |
-| `runtime/openbao/`, `runtime/sql/` | no | Vendored from `kodus-ai` (`scripts/runtime/sync-from-kodus-ai.sh --check`) |
+| `runtime/state/openbao/server/admin-secret-id` | yes | The admin AppRole's secret id: offline after OpenBao's first start |
+| `runtime/openbao/`, `runtime/sql/`, `runtime/cell/systemd/`, `scripts/runtime/openbao-admin.sh` | no | Vendored from `kodus-ai` (`scripts/runtime/sync-from-kodus-ai.sh --from <kodus-ai> --check`) |
 | `/etc/kodus/cell/` on a cell host | yes | Identity from the hub, cell-local CA, config |
 
 ## Troubleshoot
