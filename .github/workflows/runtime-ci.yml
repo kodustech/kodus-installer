@@ -36,3 +36,7 @@ jobs:
       # docker compose config only: nothing is pulled or started.
       - name: Compose layer, license gate, install and upgrade refusals
         run: ./scripts/runtime/test-runtime-compose.sh
+
+      # cell-host.sh's functions under a throwaway root, stub docker and systemctl.
+      - name: Cell host, shared-host safety (no root)
+        run: ./scripts/runtime/test-cell-host-unit.sh

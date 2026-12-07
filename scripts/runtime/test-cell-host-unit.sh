@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # single-quoted text is matched, not expanded
+# Unit tests of scripts/runtime/cell-host.sh that need no root, no Docker and
+# no systemd: each test sources cell-host.sh in a bash of its own, with every
+# path written under a throwaway root (KODUS_CELL_ROOT), a docker and a
+# systemctl that only log what they are asked (KODUS_CELL_DOCKER,
+# KODUS_CELL_SYSTEMCTL), a /proc/meminfo of the test's own
+# (KODUS_CELL_MEMINFO) and the cell's metrics from a file (a curl on PATH).
+# The test hooks are read only under KODUS_RUNTIME_TEST_MODE=1.
+#
+# Each test is named after what it keeps from happening to a customer's
+# shared server. Runs on Linux and macOS.
+# Usage: scripts/runtime/test-cell-host-unit.sh [TEST_FUNCTION...]
+set -euo pipefail
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+CH="$(dirname "$SELF")/cell-host.sh"
+export KODUS_RUNTIME_TEST_MODE=1
+
+# --- one test's host ----------------------------------------------------------
+# new_host: $H holds root/ (KODUS_CELL_ROOT), bin/ (docker, systemctl, curl),
+# meminfo, and the logs of what the stubs were asked.
+new_host() {
+    H=$(mktemp -d "${TMPDIR:-/tmp}/cell-unit.XXXXXX")
+    mkdir -p "$H/root" "$H/bin" "$H/systemd-run" "$H/images"
+    cat >"$H/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+# A rootful Docker that logs every call; STUB_* and files under $STUB_H shape its answers.
+printf '%s\n' "$*" >>"$STUB_H/docker.log"
+case "$1 $2" in
+    "version --format") echo 27.3.1 ;;
+    "info --format")
+        case "$3" in
+            *Runtimes*) echo "${STUB_RUNTIMES:-{\"runc\":{\}\}}" ;;
+            *SecurityOptions*) echo '["name=seccomp,profile=builtin","name=cgroupns"]' ;;
+            *DockerRootDir*) echo "${STUB_DOCKER_ROOT:-/var/lib/docker}" ;;
+            *) echo '{}' ;;
+        esac ;;
+    "image inspect")
+        ref=${*: -1}
+        [ -e "$STUB_H/images/$(printf '%s' "$ref" | tr '/:@' '___')" ] || exit 1
+        case "$*" in *--format*) printf 'sha256:%064d\n' 7 ;; esac ;;
+    "pull "* | "pull -q") touch "$STUB_H/images/$(printf '%s' "${*: -1}" | tr '/:@' '___')" ;;
+    "build "*) [ "${STUB_BUILD_FAIL:-0}" = 1 ] && { echo "build failed" >&2; exit 1; }
+        touch "$STUB_H/images/$(printf '%s' "$4" | tr '/:@' '___')" ;;
+    "network ls") [ -f "$STUB_H/networks" ] && awk '{ print $1 }' "$STUB_H/networks" ;;
+    "network inspect")
+        shift 2
+        while [ $# -gt 0 ]; do
+            case "$1" in --format) shift 2; continue ;; esac
+            grep "^$1 " "$STUB_H/networks" | cut -d' ' -f2-
+            shift
+        done ;;
+    "ps "*) [ -f "$STUB_H/ps" ] && cat "$STUB_H/ps" ;;
+    *) ;;
+esac
+exit 0
+EOF
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$STUB_H/systemctl.log"\ncase "$1" in is-active) echo active ;; esac\nexit 0\n' >"$H/bin/systemctl"
+    # The agent's /metrics: the file $STUB_H/metrics; refused when absent.
+    cat >"$H/bin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    */metrics*) [ -f "$STUB_H/metrics" ] || exit 7; cat "$STUB_H/metrics" ;;
+    *) exit 7 ;;
+esac
+EOF
+    chmod 755 "$H/bin/docker" "$H/bin/systemctl" "$H/bin/curl"
+    # 16 GB of which 6 GB are used by the host's other apps.
+    meminfo 16384 10240
+    export STUB_H=$H KODUS_CELL_ROOT=$H/root KODUS_CELL_DOCKER=$H/bin/docker KODUS_CELL_SYSTEMCTL=$H/bin/systemctl
+    export KODUS_CELL_SYSTEMD_RUN=$H/systemd-run KODUS_CELL_MEMINFO=$H/meminfo PATH="$H/bin:$PATH"
+}
+meminfo() { printf 'MemTotal:       %d kB\nMemFree:        1024 kB\nMemAvailable:   %d kB\n' $(($1 * 1024)) $(($2 * 1024)) >"$H/meminfo"; }
+
+# load [ARGS...]: cell-host.sh's functions, as if run with ARGS.
+load() {
+    set -- "${1:-check}" "${@:2}"
+    # shellcheck source=cell-host.sh
+    . "$CH"
+    set +u
+}
+
+# A cell bundle (runtime/state/cell-host/ of the control plane) and the five
+# binaries of a cell release (scripts that exit 0).
+bundle() {
+    local b=$H/bundle
+    mkdir -p "$b" "$H/cellbin"
+    printf 'HUB_URL=wss://hub.example.internal:3410/cells\nOPENBAO_ADDR=\nGIT_API=https://api.github.com\n' >"$b/cell-host.conf"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$b/hub-ca.key" \
+        -out "$b/hub-ca.pem" -subj /CN=hub-ca -days 1 2>/dev/null
+    for x in cell egress injector observer reaper; do printf '#!/bin/sh\nexit 0\n' >"$H/cellbin/$x"; chmod 755 "$H/cellbin/$x"; done
+    printf '%s\n' "$b"
+}
+
+# A stand-in for `cell register`: an identity signed by a CA of the test's own.
+fake_identity() { # fake_identity CELL_ID
+    local i=$ETC/identity
+    mkdir -p "$i"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$i/issuer.key" \
+        -out "$i/issuer.pem" -subj /CN=issuer -days 1 2>/dev/null
+    cp "$i/issuer.pem" "$i/ca.pem"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$i/key.pem" \
+        -out "$i/cert.pem" -subj "/O=kodus-runtime/OU=cell/CN=$1" -days 1 2>/dev/null
+}
+
+# What a test checks.
+has() { grep -F -- "$1" "$2" >/dev/null || { printf 'no "%s" in %s:\n' "$1" "$2"; cat "$2" 2>/dev/null; return 1; }; }
+hasnt() { if grep -F -- "$1" "$2" >/dev/null 2>&1; then printf '"%s" is in %s:\n' "$1" "$2"; cat "$2"; return 1; fi; }
+fails_with() { # fails_with TEXT CMD...: CMD exits non-zero, saying TEXT
+    local out rc=0
+    out=$("${@:2}" 2>&1) || rc=$?
+    [ "$rc" != 0 ] || { printf 'exit 0, expected a failure:\n%s\n' "$out"; return 1; }
+    printf '%s\n' "$out" | grep -F -- "$1" >/dev/null || { printf 'no "%s" in:\n%s\n' "$1" "$out"; return 1; }
+}
+
+# --- tests ---------------------------------------------------------------------
+test_sourcing_runs_no_command() {
+    new_host
+    load install --dry-run
+    [ "$COMMAND" = install ] && [ "$DRY_RUN" = 1 ]
+    [ ! -e "$H/docker.log" ] && [ ! -e "$H/systemctl.log" ]
+}
+
+# --- runner ------------------------------------------------------------------
+if [ "${1:-}" = --run ]; then
+    trap '[ -z "${H:-}" ] || rm -rf "$H"' EXIT
+    "$2"
+    exit 0
+fi
+TESTS=("$@")
+[ ${#TESTS[@]} -gt 0 ] || while IFS= read -r f; do TESTS+=("$f"); done < <(declare -F | awk '$3 ~ /^test_/ { print $3 }')
+pass=0 fail=0 out=$(mktemp)
+for f in "${TESTS[@]}"; do
+    if bash "$SELF" --run "$f" >"$out" 2>&1; then
+        pass=$((pass + 1)); printf 'ok    %s\n' "$f"
+    else
+        fail=$((fail + 1)); printf 'FAIL  %s\n' "$f"; sed 's/^/      /' "$out" | tail -25
+    fi
+done
+rm -f "$out"
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]

@@ -51,7 +51,7 @@
 # KODUS_CELL_CGROUP_ROOT, KODUS_CELL_SYSTEMD_RUN.
 set -euo pipefail
 # shellcheck source=lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
@@ -899,6 +899,9 @@ cmd_uninstall() {
     fi
     rt_ok "Cell ${cell:-?} removed from this host. Revoke it in Kodus too: POST /runtime/cells/${cell:-<id>}/revoke (org owner)."
 }
+
+# Sourced (scripts/runtime/test-cell-host-unit.sh): the functions only.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 case "$COMMAND" in
     check) cmd_check ;;
