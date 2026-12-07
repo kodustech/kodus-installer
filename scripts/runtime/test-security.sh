@@ -165,5 +165,22 @@ t "threat: a backup archive with a symlink makes restore write outside runtime/s
     printf "%s" "$out" | grep -F "not a regular file or directory" >/dev/null || { echo "not refused: $out"; exit 1; }' "$TMP"
 t "threat: restore keeps the archive's owner (uid 1000) on the restored files" sh -c 'grep -n -- "--no-same-owner" scripts/runtime/restore.sh >/dev/null'
 
+# --- the evidence server speaks plain HTTP: loopback unless said otherwise -------
+gen_at() { local dir=$1; shift; tm env KODUS_RUNTIME_STATE="$TMP/$dir" ./scripts/runtime/generate.sh --hub-host kodus-hub "$@"; }
+./scripts/runtime/compose.sh config --format json >"$TMP/config.json" 2>/dev/null
+t "threat: the evidence server listens on every interface over plain HTTP by default" sh -c '
+    grep -qx RUNTIME_EVIDENCE_BIND=127.0.0.1 runtime/state/settings.env &&
+    jq -e "[.services[\"runtime-worker\"].ports[] | select(.target == 3420) | .host_ip] == [\"127.0.0.1\"]" "$1/config.json" >/dev/null' _ "$TMP"
+t "  ... and compose's own default is loopback too" sh -c 'grep -F "\${RUNTIME_EVIDENCE_BIND:-127.0.0.1}:" docker-compose.runtime.yml >/dev/null'
+t "threat: a plain-HTTP evidence URL is taken without the operator saying so" fails_with "--evidence-insecure-http" \
+    gen_at ev1 --evidence-url http://kodus-evidence:3420
+t "threat: the default evidence URL is plain HTTP on every interface" fails_with "--evidence-insecure-http" gen_at ev2
+t "threat: the evidence server is bound beyond loopback without the operator saying so" fails_with "--evidence-insecure-http" \
+    gen_at ev3 --evidence-url https://runtime-evidence.example.internal --evidence-bind 0.0.0.0
+t "  ... --evidence-insecure-http exposes it, with a warning" sh -c '
+    out=$(KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_STATE="$1/ev4" ./scripts/runtime/generate.sh --hub-host kodus-hub --evidence-insecure-http 2>&1) &&
+    printf "%s" "$out" | grep -F "Warning: the evidence server" >/dev/null &&
+    grep -qx RUNTIME_EVIDENCE_BIND=0.0.0.0 "$1/ev4/settings.env" && grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420 "$1/ev4/settings.env"' _ "$TMP"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

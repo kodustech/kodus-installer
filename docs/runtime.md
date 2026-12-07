@@ -123,8 +123,8 @@ it yet.
 ### Kodus host (control plane)
 
 - The Compose install of Kodus, pinned to a release (`IMAGE_TAG`, not `latest`), with Docker Compose v2.
-- Ports: `3410/tcp` reachable from every cell host (the hub; mTLS after enrollment), `3420/tcp` reachable from cell
-  hosts and from users' browsers (evidence; put it behind your TLS proxy), `8200/tcp` reachable from cell hosts
+- Ports: `3410/tcp` reachable from every cell host (the hub; mTLS after enrollment), the evidence server reachable from cell
+  hosts and from users' browsers through your TLS proxy (it listens on `127.0.0.1:3420`, plain HTTP), `8200/tcp` reachable from cell hosts
   (OpenBao, TLS). `3411` and `3430` stay on the Compose network.
 - About 1 GB of memory for the hub, the runtime-worker and OpenBao together.
 
@@ -169,9 +169,13 @@ run `install.sh` again. With the Runtime installed, `scripts/install.sh` (the pr
 - `--openbao-host`: where cell hosts reach OpenBao (default: the hub host); goes in OpenBao's certificate. Set
   `--openbao-bind` to the interface that address is on (default `127.0.0.1`: only this host). For a cell on the Kodus
   host itself use the Docker bridge address, e.g. `--openbao-host 172.17.0.1 --openbao-bind 172.17.0.1`.
-- `--evidence-url`: the public URL of the evidence server (default `http://<hub-host>:3420`). Cells upload there, and the
-  runtime-worker takes only `https://<DNS name>` or `http://<one-label name>`, never an IP: unless `--hub-host` is a
-  one-label name, pass `https://<name behind your TLS proxy>` (`generate.sh` refuses anything else).
+- `--evidence-url`: the public URL of the evidence server, `https://<name>` of your TLS proxy, which forwards to
+  `127.0.0.1:3420`. Cells upload there and browsers open signed links to it. The evidence server speaks plain HTTP
+  and listens on loopback only. `--evidence-insecure-http` accepts plain HTTP instead: an `http://` URL (default
+  `http://<hub-host>:3420`, a one-label `--hub-host` only; the runtime-worker never takes an IP) and a bind beyond
+  loopback (`--evidence-bind`, default `0.0.0.0` with this flag); uploads and links then cross the network
+  unencrypted, and `generate.sh` says so on every run. Without the flag it refuses an `http://` URL and a
+  non-loopback `--evidence-bind`, including one an earlier install stored.
 - `--git-api`: the Git API cells download tarballs from (default `https://api.github.com`; GitHub Enterprise:
   `https://<host>/api/v3`). It must be the same on every cell.
 - `--injector-org <organizationId>`: narrows the injector's OpenBao policy to one organization. Only before OpenBao's
@@ -324,7 +328,7 @@ Restore after the product database: `sudo scripts/runtime/restore.sh --from /bac
 |---|---|---|---|
 | 3410 | runtime-hub | cells: `/cells/register` (token), `/cells` (WebSocket), `/cells/renew` | Runtime CA; client certificates after enrollment |
 | 3411 | runtime-hub, internal | runtime-worker only (compose network) | mTLS, worker CA, CN `runtime-worker` |
-| 3420 | runtime-worker evidence | cells (upload), browsers (signed URLs) | your proxy |
+| 3420 | runtime-worker evidence, on `127.0.0.1` (plain HTTP) | your TLS proxy, for cells (upload) and browsers (signed URLs) | your proxy; another bind only with `--evidence-insecure-http` |
 | 3430 | runtime-worker sandbox/env sessions | API, worker (compose network) | HMAC-signed requests |
 | 8200 | runtime-openbao | API (compose network), cell injectors | OpenBao CA |
 | 9443, 9445, 9466 | cell egress, injector, agent metrics | the agent, on the cell host's loopback | cell-local CA (the agent verifies them with it only, and the hub with the hub CA only) |
@@ -375,5 +379,5 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 | A sandbox with secrets: `curl` to the secret's host fails certificate verification | The agent runs without `-cell-ca-cert` (`journalctl -u kodus-cell` has `machine_trust.unconfigured`), or the service is Java | `cell-host.sh upgrade` writes the flag; for Java, the CA in the service's truststore |
 | `journalctl -u kodus-cell-injector`: `network connect` fails | `10.214.0.0/29` is taken on this host | Another subnet in `cell.env` (above) |
 | Sandbox smoke: `sandbox_off` | `RUNTIME_SANDBOX_URL` or the sealing key missing on the product | Re-run `install.sh` |
-| Evidence links do not open | `--evidence-url` not reachable from browsers | Publish 3420 behind your proxy and set `--evidence-url` |
+| Evidence links do not open | `--evidence-url` not reachable from browsers | Point your TLS proxy at `127.0.0.1:3420` and set `--evidence-url https://<proxy name>` |
 | Builds fail on `RUN apt-get` | The package host is not on the allow-list | `--egress-allow` with your mirrors, then `cell-host.sh upgrade` |

@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
         --external-rabbitmq-ready) MQ_READY=1; shift ;;
         --skip-license-check) export KODUS_RUNTIME_SKIP_LICENSE_CHECK=1; shift ;;
         -h | --help) usage; exit 0 ;;
-        --rotate-certs) GEN_ARGS+=("$1"); shift ;;
+        --rotate-certs | --evidence-insecure-http) GEN_ARGS+=("$1"); shift ;;
         --*) GEN_ARGS+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
         *) rt_die "unknown argument $1 (see --help)" ;;
     esac

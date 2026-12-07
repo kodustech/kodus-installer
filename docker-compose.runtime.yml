@@ -199,8 +199,10 @@ services:
       # scripts/runtime/smoke.sh runs it here, with the worker's sealing key.
       - ./scripts/runtime/smoke-sandbox.js:/runtime/smoke-sandbox.js:ro
     ports:
-      # Browsers fetch signed evidence URLs and cells upload to it.
-      - "${RUNTIME_EVIDENCE_BIND:-0.0.0.0}:${RUNTIME_EVIDENCE_PORT:-3420}:3420"
+      # Browsers fetch signed evidence URLs and cells upload to it. Plain HTTP:
+      # loopback for a TLS proxy on this host (RUNTIME_EVIDENCE_PUBLIC_URL is
+      # https), another address only with generate.sh --evidence-insecure-http.
+      - "${RUNTIME_EVIDENCE_BIND:-127.0.0.1}:${RUNTIME_EVIDENCE_PORT:-3420}:3420"
     depends_on:
       runtime-hub:
         condition: service_healthy

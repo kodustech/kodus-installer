@@ -23,11 +23,17 @@
 #
 # Usage: scripts/runtime/generate.sh --hub-host <name or IP cells reach> [options]
 #   --openbao-host <name or IP>   where cell hosts reach OpenBao (default: hub host)
-#   --evidence-url <url>          public URL of the evidence server
-#                                 (default http://<hub-host>:3420, valid only for
-#                                 a one-label hub host: else https://<name>)
+#   --evidence-url <url>          public URL of the evidence server: https://<name>
+#                                 of your TLS proxy, which forwards to
+#                                 127.0.0.1:3420 (the evidence server speaks
+#                                 plain HTTP and listens on loopback)
+#   --evidence-insecure-http      accept plain HTTP for it: an http:// URL (default
+#                                 http://<hub-host>:3420, one-label hub host only)
+#                                 and a bind beyond loopback (default 0.0.0.0)
 #   --git-api <url>               the Git API cells download from (default https://api.github.com)
 #   --hub-bind / --openbao-bind / --evidence-bind <address>
+#                                 (--evidence-bind beyond loopback needs
+#                                 --evidence-insecure-http)
 #   --injector-org <organizationId>  narrow the injector's policy to one org
 #                                 (only before OpenBao's first start)
 #   --sandbox-provider runtime|unset  set SANDBOX_PROVIDER=runtime for the API
@@ -43,7 +49,7 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}/
 ENV_FILE=$(rt_hook KODUS_ENV_FILE "$RT_ROOT/.env")
 ROTATE=0
 SET_HUB_HOST='' SET_OPENBAO_HOST='' SET_EVIDENCE_URL='' SET_GIT_API='' SET_INJECTOR_ORG=''
-SET_HUB_BIND='' SET_OPENBAO_BIND='' SET_EVIDENCE_BIND='' SET_SANDBOX=''
+SET_HUB_BIND='' SET_OPENBAO_BIND='' SET_EVIDENCE_BIND='' SET_SANDBOX='' SET_EVIDENCE_INSECURE=''
 while [ $# -gt 0 ]; do
     case "$1" in
         --hub-host) SET_HUB_HOST=${2:?}; shift 2 ;;
@@ -54,6 +60,7 @@ while [ $# -gt 0 ]; do
         --hub-bind) SET_HUB_BIND=${2:?}; shift 2 ;;
         --openbao-bind) SET_OPENBAO_BIND=${2:?}; shift 2 ;;
         --evidence-bind) SET_EVIDENCE_BIND=${2:?}; shift 2 ;;
+        --evidence-insecure-http) SET_EVIDENCE_INSECURE=true; shift ;;
         --sandbox-provider) SET_SANDBOX=${2:?}; shift 2 ;;
         --rotate-certs) ROTATE=1; shift ;;
         -h | --help) usage; exit 0 ;;
@@ -80,12 +87,17 @@ keep() { # keep NAME NEW DEFAULT: the flag, else the stored value, else the defa
 HUB_HOST=$(keep RUNTIME_HUB_HOST "$SET_HUB_HOST" '')
 [ -n "$HUB_HOST" ] || rt_die "--hub-host is required on the first run: the name or IP address cell hosts use to reach the hub"
 OPENBAO_HOST=$(keep RUNTIME_OPENBAO_HOST "$SET_OPENBAO_HOST" "$HUB_HOST")
+EVIDENCE_INSECURE=$(keep RUNTIME_EVIDENCE_INSECURE_HTTP "$SET_EVIDENCE_INSECURE" false)
 EVIDENCE_URL=$(keep RUNTIME_EVIDENCE_PUBLIC_URL "$SET_EVIDENCE_URL" "http://$HUB_HOST:3420")
 GIT_API=$(keep RUNTIME_GIT_API_BASE "$SET_GIT_API" "https://api.github.com")
 INJECTOR_ORG=$(keep RUNTIME_INJECTOR_ORG "$SET_INJECTOR_ORG" '')
 HUB_BIND=$(keep RUNTIME_HUB_BIND "$SET_HUB_BIND" 0.0.0.0)
 OPENBAO_BIND=$(keep RUNTIME_OPENBAO_BIND "$SET_OPENBAO_BIND" 127.0.0.1)
-EVIDENCE_BIND=$(keep RUNTIME_EVIDENCE_BIND "$SET_EVIDENCE_BIND" 0.0.0.0)
+# The evidence server speaks plain HTTP: loopback, for a TLS proxy on this
+# host, unless the operator accepts plain HTTP.
+ev_bind_default=127.0.0.1
+[ "$EVIDENCE_INSECURE" != true ] || ev_bind_default=0.0.0.0
+EVIDENCE_BIND=$(keep RUNTIME_EVIDENCE_BIND "$SET_EVIDENCE_BIND" "$ev_bind_default")
 SANDBOX=$(keep RUNTIME_SANDBOX_PROVIDER "$SET_SANDBOX" unset)
 case "$SANDBOX" in runtime | unset) ;; *) rt_die "--sandbox-provider must be runtime or unset" ;; esac
 case "$EVIDENCE_URL" in http://* | https://*) ;; *) rt_die "--evidence-url must be an http(s) URL" ;; esac
@@ -101,6 +113,17 @@ case "$EVIDENCE_URL" in
     http://*) printf '%s' "$ev_host" | grep -E '^(localhost|127\.0\.0\.1|[A-Za-z0-9-]+)$' >/dev/null && ev_ok=1 || ev_ok=0 ;;
 esac
 [ "$ev_ok" = 1 ] || rt_die "--evidence-url $EVIDENCE_URL: the runtime-worker takes https://<DNS name> or http://<one-label name> only, never an IP (cells upload there). The default, http://<hub-host>:3420, works only for a one-label hub host: pass --evidence-url https://<name behind your TLS proxy>"
+if [ "$EVIDENCE_INSECURE" = true ]; then
+    rt_warn "the evidence server listens on $EVIDENCE_BIND:3420 over plain HTTP (--evidence-insecure-http): cell uploads and the signed evidence URLs browsers open cross the network unencrypted"
+else
+    case "$EVIDENCE_URL" in
+        http://*) rt_die "--evidence-url $EVIDENCE_URL is plain HTTP, and cells upload evidence to it: pass --evidence-url https://<name of your TLS proxy> (it forwards to 127.0.0.1:3420), or accept plain HTTP with --evidence-insecure-http" ;;
+    esac
+    case "$EVIDENCE_BIND" in
+        127.* | ::1 | localhost) ;;
+        *) rt_die "--evidence-bind $EVIDENCE_BIND: the evidence server speaks plain HTTP and listens on loopback for a TLS proxy on this host; to listen on $EVIDENCE_BIND anyway, add --evidence-insecure-http" ;;
+    esac
+fi
 case "$GIT_API" in https://*) ;; *) rt_die "--git-api must be an https URL" ;; esac
 rt_write "$SETTINGS" <<EOF
 RUNTIME_HUB_HOST=$HUB_HOST
@@ -111,6 +134,7 @@ RUNTIME_INJECTOR_ORG=$INJECTOR_ORG
 RUNTIME_HUB_BIND=$HUB_BIND
 RUNTIME_OPENBAO_BIND=$OPENBAO_BIND
 RUNTIME_EVIDENCE_BIND=$EVIDENCE_BIND
+RUNTIME_EVIDENCE_INSECURE_HTTP=$EVIDENCE_INSECURE
 RUNTIME_SANDBOX_PROVIDER=$SANDBOX
 EOF
 
