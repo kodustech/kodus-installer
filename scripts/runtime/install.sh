@@ -24,7 +24,7 @@
 # license key of this install (KODUS_LICENSE_KEY of .env, or a key stored in
 # the app) is on a Teams or Enterprise plan and has not expired (docs/runtime.md, License).
 #
-# Test hook (never on a real install): KODUS_RUNTIME_TEST_NO_PRODUCT=1 leaves
+# Test hook (KODUS_RUNTIME_TEST_MODE=1 only): KODUS_RUNTIME_TEST_NO_PRODUCT=1 leaves
 # the product's api and worker out (and so their read grants), for
 # scripts/runtime/test-local-install.sh, which has no product images.
 set -euo pipefail
@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
         --external-rabbitmq-ready) MQ_READY=1; shift ;;
         --skip-license-check) export KODUS_RUNTIME_SKIP_LICENSE_CHECK=1; shift ;;
         -h | --help) usage; exit 0 ;;
-        --rotate-certs) GEN_ARGS+=("$1"); shift ;;
+        --rotate-certs | --evidence-insecure-http) GEN_ARGS+=("$1"); shift ;;
         --*) GEN_ARGS+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
         *) rt_die "unknown argument $1 (see --help)" ;;
     esac
@@ -72,6 +72,7 @@ rt_protocol_fits gvisor "$BACKENDS" || rt_die "cell release $CELL_RELEASE has no
 HUB_IMAGE=$(rt_image "$RELEASE" hub)
 WORKER_IMAGE=$(rt_image "$RELEASE" worker)
 OPENBAO_IMAGE=$(rt_image "$RELEASE" openbao)
+PSQL_IMAGE=$(rt_image "$RELEASE" psql)
 case "$WORKER_IMAGE" in
     *@sha256:*) d=${WORKER_IMAGE##*@sha256:}; RELEASE_VERSION="$RELEASE-${d:0:12}" ;;
     *)
@@ -98,15 +99,15 @@ umask 077
     echo "KODUS_RUNTIME_HUB_IMAGE=$HUB_IMAGE"
     echo "KODUS_RUNTIME_WORKER_IMAGE=$WORKER_IMAGE"
     echo "KODUS_RUNTIME_OPENBAO_IMAGE=$OPENBAO_IMAGE"
-} >"$RT_STATE/compose.env"
-[ "$(id -u)" = 0 ] && chown 1000:1000 "$RT_STATE/compose.env"
+    echo "KODUS_RUNTIME_PSQL_IMAGE=$PSQL_IMAGE"
+} | rt_write "$RT_STATE/compose.env"
 rm -f "$RT_STATE/compose.env.uninstalled"
 # The cell release that fits this hub, for cell-host.sh --bundle (once).
 conf="$RT_STATE/cell-host/cell-host.conf"
-grep -v '^KODUS_RUNTIME_CELL_RELEASE=' "$conf" >"$conf.new" || true
-printf 'KODUS_RUNTIME_CELL_RELEASE=%s\n' "$CELL_RELEASE" >>"$conf.new"
-mv "$conf.new" "$conf"
-[ "$(id -u)" = 0 ] && chown 1000:1000 "$conf"
+{
+    grep -v '^KODUS_RUNTIME_CELL_RELEASE=' "$conf" || true
+    printf 'KODUS_RUNTIME_CELL_RELEASE=%s\n' "$CELL_RELEASE"
+} | rt_write "$conf"
 
 rt_compose config -q || rt_die "docker compose rejected the Runtime configuration"
 rt_ok "Configuration valid."
@@ -160,7 +161,7 @@ rt_info "OpenBao..."
 rt_compose up -d --wait runtime-openbao
 rt_info "Runtime hub (applies the Runtime migrations)..."
 rt_compose up -d --wait runtime-hub
-if [ "${KODUS_RUNTIME_TEST_NO_PRODUCT:-0}" = 1 ]; then
+if [ "$(rt_hook KODUS_RUNTIME_TEST_NO_PRODUCT 0)" = 1 ]; then
     rt_warn "test only (KODUS_RUNTIME_TEST_NO_PRODUCT): the product's api and worker are not started, nor their read grants"
 else
     rt_info "API and worker with the Runtime env (the API applies the product migrations)..."

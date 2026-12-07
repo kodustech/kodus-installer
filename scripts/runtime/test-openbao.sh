@@ -15,10 +15,12 @@
 #     destroyed, restore.sh brings the vault back and the secret reads again.
 # Usage: scripts/runtime/test-openbao.sh   (needs Docker; pulls pgvector and OpenBao)
 set -euo pipefail
+# The installer honours its test hooks (KODUS_RUNTIME_*) only in test mode.
+export KODUS_RUNTIME_TEST_MODE=1
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP=$(mktemp -d)
 P=krtest$$
-export COMPOSE_PROJECT_NAME=$P KODUS_RUNTIME_SKIP_CHOWN=1
+export COMPOSE_PROJECT_NAME=$P
 cleanup() { # everything of the test's own compose project, by its label
     local f="label=com.docker.compose.project=$P"
     docker ps -aq --filter "$f" | xargs -r docker rm -f >/dev/null 2>&1 || true
@@ -38,7 +40,7 @@ services:
     ports: !reset []
   runtime-openbao:
     container_name: $P-openbao
-    # The generated files are 0600 and owned by whoever ran generate.sh.
+    # In test mode the generated files are owned by whoever ran generate.sh.
     user: "$UID_GID"
     ports: !reset []
   runtime-init:

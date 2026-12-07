@@ -75,12 +75,15 @@ No product release carries the Runtime yet and no cell release has run, so **no 
 | `microvm-kit` | Firecracker, jailer, guest kernel, rootfs | not decided | Not built (phase P2) |
 
 The third-party images are upstream, unmodified and pinned by digest: OpenBao 2.7.2, `registry:3`, Alpine 3.20 (the
-holder and the egress/injector containers) and BusyBox 1.36.
+holder and the egress/injector containers), BusyBox 1.36 and `pgvector/pgvector:pg16` (the one-shot `runtime-init`,
+which gets only the product's Postgres admin variables of `.env`, not the whole file).
 
 ### Pointing at local builds meanwhile
 
 Build from a `kodus-ai` checkout that has `apps/runtime` (branch `kody-runtime/pr` today, kodus-ai PR 2641), then name each image with
-`KODUS_RUNTIME_<COMPONENT>_IMAGE` and use the release `unreleased`:
+`KODUS_RUNTIME_<COMPONENT>_IMAGE` and use the release `unreleased`. These variables, like every other test hook of the
+scripts, are honoured only with `KODUS_RUNTIME_TEST_MODE=1` (ignored with a warning otherwise), and `sudo` drops
+the caller's environment: pass them on the command line, never with `sudo -E`:
 
 ```bash
 # in kodus-ai
@@ -91,13 +94,13 @@ docker buildx bake runtime-builder --set runtime-builder.platform=linux/amd64 \
   --set runtime-builder.tags=<your registry>/kodus-runtime-builder:local --push   # its reproducible output cannot be --load-ed
 
 # in kodus-installer, control plane
-export KODUS_RUNTIME_HUB_IMAGE=kodus-runtime-hub:local KODUS_RUNTIME_WORKER_IMAGE=kodus-runtime-worker:local
-sudo -E scripts/runtime/install.sh --release unreleased --hub-host <host>
+sudo env KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_HUB_IMAGE=kodus-runtime-hub:local KODUS_RUNTIME_WORKER_IMAGE=kodus-runtime-worker:local \
+    scripts/runtime/install.sh --release unreleased --hub-host <host>
 
 # on the cell host (the images must be in that host's Docker)
-export KODUS_RUNTIME_CELL_IMAGE=kodus-runtime-cell:local KODUS_RUNTIME_SANDBOX_IMAGE=kodus-runtime-sandbox:local \
-       KODUS_RUNTIME_BUILDER_IMAGE=<your registry>/kodus-runtime-builder@sha256:<digest>
-sudo -E scripts/runtime/cell-host.sh install --bundle ./cell-host --release unreleased --token-file token
+sudo env KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_CELL_IMAGE=kodus-runtime-cell:local KODUS_RUNTIME_SANDBOX_IMAGE=kodus-runtime-sandbox:local \
+    KODUS_RUNTIME_BUILDER_IMAGE=<your registry>/kodus-runtime-builder@sha256:<digest> \
+    scripts/runtime/cell-host.sh install --bundle ./cell-host --release unreleased --token-file token
 ```
 
 The product images must also carry the Runtime (its API routes and migrations): until a product release does, build
@@ -121,8 +124,8 @@ it yet.
 ### Kodus host (control plane)
 
 - The Compose install of Kodus, pinned to a release (`IMAGE_TAG`, not `latest`), with Docker Compose v2.
-- Ports: `3410/tcp` reachable from every cell host (the hub; mTLS after enrollment), `3420/tcp` reachable from cell
-  hosts and from users' browsers (evidence; put it behind your TLS proxy), `8200/tcp` reachable from cell hosts
+- Ports: `3410/tcp` reachable from every cell host (the hub; mTLS after enrollment), the evidence server reachable from cell
+  hosts and from users' browsers through your TLS proxy (it listens on `127.0.0.1:3420`, plain HTTP), `8200/tcp` reachable from cell hosts
   (OpenBao, TLS). `3411` and `3430` stay on the Compose network.
 - About 1 GB of memory for the hub, the runtime-worker and OpenBao together.
 
@@ -156,13 +159,30 @@ sudo scripts/runtime/install.sh --hub-host runtime.example.com \
     --openbao-host 10.0.0.5 --evidence-url https://runtime-evidence.example.com
 ```
 
+The Runtime's scripts run as root and `runtime/state` is root's: the scripts refuse a `runtime/state` (or a parent of
+it inside this checkout, `runtime/`) that is a symbolic link, is not owned by root or is writable by other users. Root
+runs this checkout's scripts, so keep the checkout root's (`sudo chown -R root:root <checkout>`, then `sudo git pull` to
+update it). An install made by an earlier version left `runtime/state` to uid 1000: check that it holds no symbolic link
+(`sudo find runtime/state -type l`), then `sudo chown root:root runtime && sudo chown -R root:root runtime/state` and
+run `install.sh` again. With the Runtime installed, `scripts/install.sh` (the product's) also runs with `sudo`.
+
 - `--hub-host`: the name or address cell hosts use for the hub; it goes in the hub's certificate.
 - `--openbao-host`: where cell hosts reach OpenBao (default: the hub host); goes in OpenBao's certificate. Set
   `--openbao-bind` to the interface that address is on (default `127.0.0.1`: only this host). For a cell on the Kodus
   host itself use the Docker bridge address, e.g. `--openbao-host 172.17.0.1 --openbao-bind 172.17.0.1`.
-- `--evidence-url`: the public URL of the evidence server (default `http://<hub-host>:3420`). Cells upload there, and the
-  runtime-worker takes only `https://<DNS name>` or `http://<one-label name>`, never an IP: unless `--hub-host` is a
-  one-label name, pass `https://<name behind your TLS proxy>` (`generate.sh` refuses anything else).
+- `--evidence-url`: the public URL of the evidence server, `https://<name>` of your TLS proxy, which forwards to
+  `127.0.0.1:3420`. Cells upload there and browsers open signed links to it. The evidence server speaks plain HTTP
+  and listens on loopback only. `--evidence-insecure-http` accepts plain HTTP instead: an `http://` URL (default
+  `http://<hub-host>:3420`, a one-label `--hub-host` only; the runtime-worker never takes an IP) and a bind beyond
+  loopback (`--evidence-bind`, default `0.0.0.0` with this flag); uploads and links then cross the network
+  unencrypted, and `generate.sh` says so on every run. Without the flag it refuses an `http://` URL and a
+  non-loopback `--evidence-bind`, including one an earlier install stored.
+- `--pg-sslmode`, `--pg-ca-file`: TLS to Postgres for every Runtime client (OpenBao, the hub, the runtime-worker, the
+  product's read roles, `runtime-init`). With an external Postgres (`USE_LOCAL_DB=false`, or a host other than
+  `db_kodus_postgres`/`db_kodus_pgbouncer`) the default is `verify-full` against the system's CAs; `--pg-ca-file
+  <file>` names the CA that signs the server's certificate instead (kept in `runtime/state/pki/pg-ca.pem`, `none`
+  drops it). The bundled Postgres, on the Compose network, stays `disable`. Another mode only with
+  `--pg-sslmode require|verify-ca|disable`, with a warning.
 - `--git-api`: the Git API cells download tarballs from (default `https://api.github.com`; GitHub Enterprise:
   `https://<host>/api/v3`). It must be the same on every cell.
 - `--injector-org <organizationId>`: narrows the injector's OpenBao policy to one organization. Only before OpenBao's
@@ -197,7 +217,7 @@ credential (no CA key). Clone this repository there too, then:
 ```bash
 sudo scripts/runtime/cell-host.sh check --bundle ./cell-host     # optional: what is missing
 read -rs KODUS_CELL_REGISTRATION_TOKEN && export KODUS_CELL_REGISTRATION_TOKEN   # paste the token, Enter
-sudo -E scripts/runtime/cell-host.sh install --bundle ./cell-host           # or --token-file token
+sudo --preserve-env=KODUS_CELL_REGISTRATION_TOKEN scripts/runtime/cell-host.sh install --bundle ./cell-host   # or --token-file token
 ```
 
 No flag needs a value written by hand. The cell
@@ -239,7 +259,7 @@ sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir`, 
 ## Verify
 
 ```bash
-scripts/runtime/smoke.sh --org <organizationId>
+sudo scripts/runtime/smoke.sh --org <organizationId>
 ```
 
 It checks that OpenBao is unsealed, the hub healthy, the runtime-worker running and a cell connected; then it opens a
@@ -263,7 +283,7 @@ API is not started: `KODUS_RUNTIME_TEST_NO_PRODUCT`).
 ## Upgrade
 
 ```bash
-scripts/runtime/upgrade.sh --release <new product release> --backup-dir /backups/runtime-$(date +%F) --unseal-key-out /secure/unseal-$(date +%F).key
+sudo scripts/runtime/upgrade.sh --release <new product release> --backup-dir /backups/runtime-$(date +%F) --unseal-key-out /secure/unseal-$(date +%F).key
 ```
 
 It waits for the claims in flight to end, stops the runtime-worker, backs up, then re-runs `install.sh`: the hub first
@@ -285,24 +305,29 @@ were kept leaves the current ones, which pass flags it does not know);
 ## Backup and restore
 
 ```bash
-scripts/runtime/backup.sh --out /backups/runtime --unseal-key-out /secure/openbao-unseal.key
+sudo scripts/runtime/backup.sh --out /backups/runtime --unseal-key-out /secure/openbao-unseal.key
 ```
 
 - `kodus_runtime.dump`, `kodus_openbao.dump` (every org secret, encrypted under the unseal key), `runtime-state.tar.gz`
-  (passwords, CAs and keys, AppRole ids, settings), `MANIFEST`.
+  (passwords, CAs and keys, AppRole role ids, settings), `MANIFEST`.
 - The **unseal key** is written apart and the script refuses to put it inside `--out`. Keep it where the dumps are not:
   without it the vault dump cannot be read; with both, anyone can.
+- The **AppRole secret-ids** (the API's and the injector's: they log in to OpenBao) are not in `runtime-state.tar.gz`
+  either: they go to `<unseal-key-out>.credentials.tar.gz`, next to the unseal key, and travel with it. OpenBao's
+  `pgpass` is not saved: `install.sh` writes it again from `secrets.env`.
 - The product database (and its `runtime_secrets` metadata) is the product's own backup. `--with-evidence` adds the
   evidence volume (30 days of screenshots and logs).
 - Cell hosts: `cell-host.sh backup --out cell.tgz` saves the identity, local PKI, config and the bake catalog
   (`/var/lib/kodus-cell/state/bakes`). Re-registering a cell instead makes a new cell.
 
-Restore after the product database: `scripts/runtime/restore.sh --from /backups/runtime --unseal-key
-/secure/openbao-unseal.key`, then `scripts/runtime/install.sh`.
+Restore after the product database: `sudo scripts/runtime/restore.sh --from /backups/runtime --unseal-key
+/secure/openbao-unseal.key` (it reads `/secure/openbao-unseal.key.credentials.tar.gz` too; `--credentials <file>` when
+it was moved), then `sudo scripts/runtime/install.sh`. The restore refuses an archive entry that is not a regular file
+or a directory, and a credentials archive that holds anything but the secret-ids.
 
 ## Uninstall
 
-- Control plane: `scripts/runtime/uninstall.sh` removes the services and recreates the API and the worker without the
+- Control plane: `sudo scripts/runtime/uninstall.sh` removes the services and recreates the API and the worker without the
   Runtime; data stays. `--purge-data --i-have-a-backup` also drops `kodus_runtime`, `kodus_openbao`, the roles, the
   RabbitMQ user, the evidence volume and `runtime/state`.
 - Cell host: `sudo scripts/runtime/cell-host.sh uninstall --purge` (units, containers and networks of the cell, `kodus-cell-enforcers` included,
@@ -315,7 +340,7 @@ Restore after the product database: `scripts/runtime/restore.sh --from /backups/
 |---|---|---|---|
 | 3410 | runtime-hub | cells: `/cells/register` (token), `/cells` (WebSocket), `/cells/renew` | Runtime CA; client certificates after enrollment |
 | 3411 | runtime-hub, internal | runtime-worker only (compose network) | mTLS, worker CA, CN `runtime-worker` |
-| 3420 | runtime-worker evidence | cells (upload), browsers (signed URLs) | your proxy |
+| 3420 | runtime-worker evidence, on `127.0.0.1` (plain HTTP) | your TLS proxy, for cells (upload) and browsers (signed URLs) | your proxy; another bind only with `--evidence-insecure-http` |
 | 3430 | runtime-worker sandbox/env sessions | API, worker (compose network) | HMAC-signed requests |
 | 8200 | runtime-openbao | API (compose network), cell injectors | OpenBao CA |
 | 9443, 9445, 9466 | cell egress, injector, agent metrics | the agent, on the cell host's loopback | cell-local CA (the agent verifies them with it only, and the hub with the hub CA only) |
@@ -336,7 +361,7 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 
 | Path | Secret | What |
 |---|---|---|
-| `runtime/state/` (gitignored, 0600, uid 1000) | yes | Everything generated: `secrets.env`, env files, `pki/`, `openbao/`, `cell-host/` |
+| `runtime/state/` (gitignored, root's: directories 0700, files 0600) | yes | Everything generated: `secrets.env`, env files, `pki/`, `openbao/`, `cell-host/`. The files a container mounts (`pki/` but the worker CA key, `openbao/ca.pem`, `openbao/server/`, `openbao/policies/`) are 0640, group 60420, which the containers join with `group_add` and no login user is in |
 | `runtime/state/openbao/server/unseal.key` | the vault | OpenBao's static unseal key |
 | `runtime/compatibility.tsv`, `runtime/images.lock`, `runtime/gvisor.tsv` | no | What fits what, by digest |
 | `runtime/openbao/`, `runtime/sql/` | no | Vendored from `kodus-ai` (`scripts/runtime/sync-from-kodus-ai.sh --check`) |
@@ -366,5 +391,5 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 | A sandbox with secrets: `curl` to the secret's host fails certificate verification | The agent runs without `-cell-ca-cert` (`journalctl -u kodus-cell` has `machine_trust.unconfigured`), or the service is Java | `cell-host.sh upgrade` writes the flag; for Java, the CA in the service's truststore |
 | `journalctl -u kodus-cell-injector`: `network connect` fails | `10.214.0.0/29` is taken on this host | Another subnet in `cell.env` (above) |
 | Sandbox smoke: `sandbox_off` | `RUNTIME_SANDBOX_URL` or the sealing key missing on the product | Re-run `install.sh` |
-| Evidence links do not open | `--evidence-url` not reachable from browsers | Publish 3420 behind your proxy and set `--evidence-url` |
+| Evidence links do not open | `--evidence-url` not reachable from browsers | Point your TLS proxy at `127.0.0.1:3420` and set `--evidence-url https://<proxy name>` |
 | Builds fail on `RUN apt-get` | The package host is not on the allow-list | `--egress-allow` with your mirrors, then `cell-host.sh upgrade` |

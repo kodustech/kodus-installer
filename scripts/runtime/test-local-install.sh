@@ -25,6 +25,8 @@
 #   scripts/runtime/test-local-install.sh --kodus-ai <kodus-ai checkout> [--machine NAME] [--keep]
 # The kodus-ai checkout needs node_modules (a symlink is fine) and Go.
 set -euo pipefail
+# The installer honours its test hooks (KODUS_RUNTIME_*) only in test mode.
+export KODUS_RUNTIME_TEST_MODE=1
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NODE_IMAGE=docker.io/library/node:22.23.4-slim
@@ -148,7 +150,7 @@ export KODUS_RUNTIME_HUB_IMAGE=kodus-runtime-hub:source KODUS_RUNTIME_WORKER_IMA
 step "control plane: scripts/runtime/install.sh"
 export KODUS_RUNTIME_TEST_NO_PRODUCT=1
 scripts/runtime/install.sh --release unreleased --cell-profile docker-gvisor \
-    --hub-host "$IP" --openbao-host "$BRIDGE" --openbao-bind "$BRIDGE" --evidence-url http://kodus-runtime-evidence:3420
+    --hub-host "$IP" --openbao-host "$BRIDGE" --openbao-bind "$BRIDGE" --evidence-url http://kodus-runtime-evidence:3420 --evidence-insecure-http
 
 step "the exchanges the product's API declares at its boot (no product here)"
 MQU=$(grep '^RABBITMQ_DEFAULT_USER=' .env | cut -d= -f2)

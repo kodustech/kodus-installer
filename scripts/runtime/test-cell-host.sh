@@ -32,9 +32,11 @@ fi
 
 # --- inside the container ---------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive
+# The test hooks below (KODUS_CELL_*, KODUS_RUNTIME_*) hold only in test mode.
+export KODUS_RUNTIME_TEST_MODE=1
 apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends curl ca-certificates openssl bzip2 systemd jq >/dev/null 2>&1
-mkdir -p /tmp/cp && (cd /installer && tar -cf - --exclude ./runtime/state .) | tar -C /tmp/cp -xf -
+mkdir -p /tmp/cp && (cd /installer && tar -cf - --exclude ./runtime/state .) | tar -C /tmp/cp --no-same-owner -xf -
 CH=/tmp/cp/scripts/runtime/cell-host.sh
 
 # A docker that answers like a rootful Engine 27 whose runtimes are STUB_RUNTIMES.
@@ -94,7 +96,7 @@ t "generate.sh refuses the default evidence URL for a dotted hub host" fails_wit
 t "generate.sh refuses an evidence URL to an IP address" fails_with "never an IP" /tmp/cp/scripts/runtime/generate.sh --hub-host hub.example.internal --openbao-host 10.20.30.40 --evidence-url https://10.20.30.41
 t "generate.sh refuses http to a dotted name" fails_with "http://<one-label name> only" /tmp/cp/scripts/runtime/generate.sh --hub-host hub.example.internal --openbao-host 10.20.30.40 --evidence-url http://evidence.example.internal:3420
 t "a refused evidence URL writes no state" test ! -e /tmp/cp/runtime/state/settings.env
-t "the default evidence URL holds for a one-label hub host" sh -c 'KODUS_RUNTIME_STATE=/tmp/state-one-label /tmp/cp/scripts/runtime/generate.sh --hub-host kodus-hub --openbao-host 10.20.30.40 >/dev/null && grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420 /tmp/state-one-label/settings.env'
+t "the default evidence URL holds for a one-label hub host (plain HTTP, said so)" sh -c 'KODUS_RUNTIME_STATE=/tmp/state-one-label /tmp/cp/scripts/runtime/generate.sh --hub-host kodus-hub --openbao-host 10.20.30.40 --evidence-insecure-http >/dev/null 2>&1 && grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420 /tmp/state-one-label/settings.env'
 t "generate.sh as root" /tmp/cp/scripts/runtime/generate.sh --hub-host hub.example.internal --openbao-host 10.20.30.40 --evidence-url https://runtime-evidence.example.internal
 t "the evidence URL given is the one kept" grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=https://runtime-evidence.example.internal /tmp/cp/runtime/state/settings.env
 t "state owned by uid 1000" sh -c '[ "$(stat -c %u /tmp/cp/runtime/state/secrets.env)" = 1000 ]'

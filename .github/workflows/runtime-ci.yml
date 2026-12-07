@@ -36,3 +36,7 @@ jobs:
       # docker compose config only: nothing is pulled or started.
       - name: Compose layer, license gate, install and upgrade refusals
         run: ./scripts/runtime/test-runtime-compose.sh
+
+      # Without root, nothing started: generated files, compose config, stubs.
+      - name: Security regressions
+        run: ./scripts/runtime/test-security.sh

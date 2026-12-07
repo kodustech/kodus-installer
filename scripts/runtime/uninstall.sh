@@ -30,7 +30,7 @@ rt_compose rm -sf runtime-worker runtime-hub runtime-openbao runtime-init
 # (KODUS_RUNTIME_TEST_NO_PRODUCT: install.sh's test hook, no product to recreate.)
 # docker-compose.override.yml is kept, as scripts/install.sh keeps it: an
 # operator's image pins for the API and the worker stay what they were.
-if [ "${KODUS_RUNTIME_TEST_NO_PRODUCT:-0}" != 1 ]; then
+if [ "$(rt_hook KODUS_RUNTIME_TEST_NO_PRODUCT 0)" != 1 ]; then
     product=(-f "$RT_ROOT/docker-compose.yml")
     [ ! -f "$RT_ROOT/docker-compose.override.yml" ] || product+=(-f "$RT_ROOT/docker-compose.override.yml")
     docker compose --project-directory "$RT_ROOT" "${product[@]}" up -d --force-recreate api worker
