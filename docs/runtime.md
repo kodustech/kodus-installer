@@ -398,9 +398,10 @@ bundle's release, with its preflight and automatic rollback. Tests: `scripts/run
 
 ## Kubernetes
 
-`charts/kodus-runtime` installs the control plane, a cell, or both, on a cluster you run (design and trade-offs:
-kodus-ai `docs/runtime/kubernetes.md`). The cell runs **code sandboxes**; environment Runs (compose, observers,
-builds) do not run on a Kubernetes cell yet, so a Kubernetes customer who wants Runs keeps a `docker-gvisor` cell host.
+`charts/kodus-runtime` installs the control plane on a cluster you run (design and trade-offs: kodus-ai
+`docs/runtime/kubernetes.md`). **Cells run on Linux hosts** (`docker-gvisor`, [Cell host](#4-cell-host)) that register
+with it: no cell release carries the Kubernetes driver today, so `cell.enabled` is `false` by default and the cell
+templates below apply only once one does.
 
 What the cluster needs:
 

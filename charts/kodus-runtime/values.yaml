@@ -140,7 +140,11 @@ controlPlane:
     sandboxProvider: unset
 
 cell:
-  enabled: true
+  # Off: no cell release carries the Kubernetes driver (k8s-sandbox) today, so a
+  # cell pod would not start. Cells run on Linux hosts with scripts/runtime/
+  # cell-host.sh (docs/runtime.md, Cell host), registered with this control
+  # plane. Turn it on only with a cell image whose release lists the driver.
+  enabled: false
   # The cell pod (agent, egress, injector) and the reaper.
   namespace: kodus-runtime-cell
   # Only claim pods: Pod Security restricted, the admission policy, default-deny

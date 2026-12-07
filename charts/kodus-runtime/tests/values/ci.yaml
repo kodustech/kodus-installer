@@ -15,6 +15,7 @@ rabbitmq:
 controlPlane:
   releaseVersion: unreleased
 cell:
+  enabled: true
   registration: { token: kcr_example }
 # A synthetic, unsigned key (the chart decodes it; only the API verifies):
 # {"plan":"enterprise","seats":5,"exp":4102444800}

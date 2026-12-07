@@ -67,7 +67,9 @@ base=(docker compose --env-file .env -f docker-compose.yml)
 t "product alone: config -q" "${base[@]}" config -q
 t "product, analytics profile: config -q" "${base[@]}" --profile analytics config -q
 
-for p in docker-gvisor docker-firecracker kubernetes; do
+t "install.sh refuses the kubernetes profile (no cell release has the driver)" fails_with "no cell release carries the Kubernetes driver" \
+    ./scripts/runtime/install.sh --check --cell-profile kubernetes --release unreleased
+for p in docker-gvisor docker-firecracker; do
     t "install.sh --check --cell-profile $p" ./scripts/runtime/install.sh --check --cell-profile "$p" --release unreleased \
         --hub-host runtime.example.internal --openbao-host 10.20.30.40 --evidence-url https://runtime-evidence.example.internal
     t "runtime ($p): config -q" ./scripts/runtime/compose.sh config -q
