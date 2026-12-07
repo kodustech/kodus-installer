@@ -30,7 +30,10 @@
 #   --cell-image REF    the cell image (default: images.lock for the release, or
 #                       KODUS_RUNTIME_CELL_IMAGE); its binaries are copied out
 #   --cell-bin-dir DIR  the cell's static binaries instead of an image (local builds)
-#   --workdir DIR       claims' scratch and state (default /var/lib/kodus-cell)
+#   --workdir DIR       claims' scratch and state (default /var/lib/kodus-cell);
+#                       kept across upgrades and honoured by uninstall --purge
+#   --extra-cell-args "ARGS"  more flags for the cell agent (cmd/cell), appended
+#                       to CELL_ARGS and kept across upgrades; "" clears them
 #   --egress-allow LIST hosts every claim may reach (default: image registry,
 #                       npm and the Debian, Ubuntu and Alpine mirrors)
 #   --upstream-dns ADDR resolver the egress forwards to (default 1.1.1.1:53)
@@ -86,7 +89,8 @@ DEFAULT_EGRESS_ALLOW=registry-1.docker.io,auth.docker.io,production.cloudfront.d
 
 COMMAND=${1:-}
 [ $# -gt 0 ] && shift
-BUNDLE='' TOKEN_FILE='' RELEASE='' CELL_IMAGE_ARG='' CELL_BIN_DIR='' WORKDIR_R=/var/lib/kodus-cell
+BUNDLE='' TOKEN_FILE='' RELEASE='' CELL_IMAGE_ARG='' CELL_BIN_DIR='' WORKDIR_R='' DEFAULT_WORKDIR=/var/lib/kodus-cell
+EXTRA_CELL_ARGS='' EXTRA_CELL_ARGS_SET=0
 EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPUS='' GVISOR_ARCHIVE='' REINSTALL_RUNSC=0
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
@@ -98,6 +102,7 @@ while [ $# -gt 0 ]; do
         --cell-image) CELL_IMAGE_ARG=${2:?}; shift 2 ;;
         --cell-bin-dir) CELL_BIN_DIR=${2:?}; shift 2 ;;
         --workdir) WORKDIR_R=${2:?}; shift 2 ;;
+        --extra-cell-args) EXTRA_CELL_ARGS=${2?}; EXTRA_CELL_ARGS_SET=1; shift 2 ;;
         --egress-allow) EGRESS_ALLOW=${2:?}; shift 2 ;;
         --upstream-dns) UPSTREAM_DNS=${2:?}; shift 2 ;;
         --sandbox-pool) SANDBOX_POOL=${2:?}; shift 2 ;;
@@ -116,6 +121,11 @@ while [ $# -gt 0 ]; do
         *) rt_die "unknown option $1 (see --help)" ;;
     esac
 done
+# The work directory the installed cell runs with (cell.env) unless --workdir
+# names another: an upgrade, a backup and uninstall --purge use the same one.
+[ -n "$WORKDIR_R" ] || WORKDIR_R=$(rt_env_get "$ETC/cell.env" KODUS_CELL_WORKDIR)
+WORKDIR_R=${WORKDIR_R:-$DEFAULT_WORKDIR}
+case "$WORKDIR_R" in /*) ;; *) rt_die "--workdir $WORKDIR_R: an absolute path" ;; esac
 WORKDIR="$PREFIX$WORKDIR_R"
 
 # settings_defaults [from-installed]: what a flag did not set comes from the
@@ -131,7 +141,12 @@ settings_defaults() {
         [ -n "$ENFORCERS_SUBNET" ] || ENFORCERS_SUBNET=$(rt_env_get "$ETC/cell.env" ENFORCERS_SUBNET)
         [ -n "$EGRESS_ENFORCER_IP" ] || EGRESS_ENFORCER_IP=$(rt_env_get "$ETC/cell.env" EGRESS_ENFORCER_IP)
         [ -n "$INJECTOR_ENFORCER_IP" ] || INJECTOR_ENFORCER_IP=$(rt_env_get "$ETC/cell.env" INJECTOR_ENFORCER_IP)
+        [ "$EXTRA_CELL_ARGS_SET" = 1 ] || EXTRA_CELL_ARGS=$(rt_env_get "$ETC/cell.env" KODUS_CELL_EXTRA_ARGS)
     fi
+    # cell.env holds them in double quotes, and systemd splits them on spaces.
+    case "$EXTRA_CELL_ARGS" in
+        *[\"\\\$\`\']* | *$'\n'*) rt_die "--extra-cell-args: no quotes, backslashes, \$ or backticks (flags and values separated by spaces)" ;;
+    esac
     ENFORCERS_SUBNET=${ENFORCERS_SUBNET:-$DEFAULT_ENFORCERS_SUBNET}
     EGRESS_ENFORCER_IP=${EGRESS_ENFORCER_IP:-$DEFAULT_EGRESS_ENFORCER_IP}
     INJECTOR_ENFORCER_IP=${INJECTOR_ENFORCER_IP:-$DEFAULT_INJECTOR_ENFORCER_IP}
@@ -636,6 +651,8 @@ EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by the kodus-cell units.
 CELL_ID=$CELL_ID
 KODUS_CELL_RELEASE=$RELEASE
+KODUS_CELL_WORKDIR=$WORKDIR_R
+KODUS_CELL_EXTRA_ARGS="$EXTRA_CELL_ARGS"
 KODUS_CELL_EGRESS_ALLOW=$EGRESS_ALLOW
 KODUS_CELL_SANDBOX_POOL=$SANDBOX_POOL
 KODUS_CELL_SANDBOX_MEMORY_MB=$SANDBOX_MEMORY_MB
@@ -649,7 +666,7 @@ INJECTOR_ENFORCER_IP=$INJECTOR_ENFORCER_IP
 EGRESS_ARGS=
 INJECTOR_DOCKER_ARGS=
 INJECTOR_ARGS="$injector_args"
-CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args"
+CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args${EXTRA_CELL_ARGS:+ $EXTRA_CELL_ARGS}"
 EOF
     cat >"$REAPER_ENV" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by kodus-cell-reaper.service.

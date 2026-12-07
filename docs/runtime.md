@@ -233,8 +233,11 @@ secrets, so an HTTPS call to a secret's host trusts the injector. Java services 
 Options: `--egress-allow` (the hosts every claim may reach; default the image registry, npm and the Debian, Ubuntu and
 Alpine mirrors), `--upstream-dns` (default `1.1.1.1:53`; set your resolver on a closed network), `--sandbox-pool N`
 (blank sandboxes kept ready, counted in the memory admission), `--sandbox-memory-mb N` and `--sandbox-cpus N` (each code
-sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir`, `--gvisor-archive` (offline),
+sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir` (the claims' scratch and state; put it
+on a disk of its own on a shared server), `--extra-cell-args "<flags>"` (more flags for the cell agent, appended to
+`CELL_ARGS`), `--gvisor-archive` (offline),
 `--dry-run` (prints what would change Docker, systemd and the enrollment instead of doing it).
+`upgrade` keeps every one of these (they are in `/etc/kodus/cell/cell.env`); pass a flag again to change it.
 
 ## Verify
 

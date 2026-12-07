@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016 # single-quoted text is matched, not expanded
+# shellcheck disable=SC2016,SC2034 # single-quoted text is matched; variables are read by the sourced cell-host.sh
 # Unit tests of scripts/runtime/cell-host.sh that need no root, no Docker and
 # no systemd: each test sources cell-host.sh in a bash of its own, with every
 # path written under a throwaway root (KODUS_CELL_ROOT), a docker and a
@@ -103,6 +103,35 @@ fake_identity() { # fake_identity CELL_ID
         -out "$i/cert.pem" -subj "/O=kodus-runtime/OU=cell/CN=$1" -days 1 2>/dev/null
 }
 
+# stub_steps: the parts of install and upgrade that need a real host
+# (checks, gVisor, the images, cell register) do nothing, or the least.
+stub_steps() {
+    require_root() { :; }
+    run_checks() { :; }
+    report() { :; }
+    install_gvisor() { :; }
+    resolve_images() {
+        [ -n "$RELEASE" ] || RELEASE=r1
+        HOLDER_IMAGE="sha256:$(printf '%064d' 1)" HELPER_IMAGE="sha256:$(printf '%064d' 2)"
+        REGISTRY_IMAGE="sha256:$(printf '%064d' 3)" BUILDER_IMAGE="sha256:$(printf '%064d' 4)"
+        SANDBOX_IMAGE='' BROWSER_IMAGE='' CELL_SOURCE="bin:$H/cellbin"
+    }
+    register_cell() { [ -s "$ETC/identity/cert.pem" ] || fake_identity cell-unit; CELL_ID=cell-unit; }
+}
+# installed [ARGS...]: a cell installed here with ARGS (stubbed host steps).
+installed() {
+    local b
+    b=$(bundle)
+    load install --bundle "$b" "$@"
+    stub_steps
+    cmd_install
+}
+upgraded() { # upgraded [ARGS...]: then upgraded with ARGS
+    load upgrade "$@"
+    stub_steps
+    cmd_upgrade
+}
+
 # What a test checks.
 has() { grep -F -- "$1" "$2" >/dev/null || { printf 'no "%s" in %s:\n' "$1" "$2"; cat "$2" 2>/dev/null; return 1; }; }
 hasnt() { if grep -F -- "$1" "$2" >/dev/null 2>&1; then printf '"%s" is in %s:\n' "$1" "$2"; cat "$2"; return 1; fi; }
@@ -119,6 +148,29 @@ test_sourcing_runs_no_command() {
     load install --dry-run
     [ "$COMMAND" = install ] && [ "$DRY_RUN" = 1 ]
     [ ! -e "$H/docker.log" ] && [ ! -e "$H/systemctl.log" ]
+}
+
+# Finding: an upgrade rewrote cell.yaml and CELL_ARGS from defaults, moving the
+# cell's scratch back to /var/lib/kodus-cell (the root disk the customer's
+# apps share) and dropping hand tuning.
+test_upgrade_keeps_custom_workdir_and_extra_cell_args() {
+    new_host
+    installed --workdir /srv/kodus-cell --extra-cell-args "-gvisor-max-builds 2"
+    has "workDir: /srv/kodus-cell/work" "$ETC/cell.yaml"
+    has "-gvisor-max-builds 2" "$ETC/cell.env"
+    upgraded --release r2
+    has "KODUS_CELL_RELEASE=r2" "$ETC/cell.env"
+    has "workDir: /srv/kodus-cell/work" "$ETC/cell.yaml"
+    has "stateDir: /srv/kodus-cell/state" "$ETC/cell.yaml"
+    has "WORKDIR=/srv/kodus-cell/work" "$REAPER_ENV"
+    has "-gvisor-max-builds 2" "$ETC/cell.env"
+    test -d "$H/root/srv/kodus-cell/mirror-cache"
+    [ ! -e "$H/root/var/lib/kodus-cell" ] || { echo "/var/lib/kodus-cell created"; return 1; }
+}
+
+test_extra_cell_args_refuses_what_breaks_cell_env() {
+    new_host
+    fails_with "--extra-cell-args: no quotes, backslashes" installed --extra-cell-args '-x "$(id)"'
 }
 
 # --- runner ------------------------------------------------------------------
