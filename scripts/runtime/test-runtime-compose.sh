@@ -35,7 +35,6 @@ KEY_FREE=$(jwt '{"plan":"free_byok","seats":5,"features":["all"],"exp":410244480
 KEY_EXPIRED=$(jwt '{"plan":"enterprise","seats":5,"exp":946684800}')
 set_key() { sed -i.bak '/^KODUS_LICENSE_KEY=/d' .env && rm -f .env.bak && { [ -z "$1" ] || printf 'KODUS_LICENSE_KEY="%s"\n' "$1" >>.env; }; }
 set_key "$KEY_RUNTIME"
-export KODUS_RUNTIME_SKIP_CHOWN=1
 
 pass=0 fail=0
 t() { # t NAME CMD...: one assertion
@@ -114,7 +113,7 @@ no_secret_tracked() {
     done <runtime/state/secrets.env
 }
 t "no generated secret in a tracked file" no_secret_tracked
-t "state files are 0600" sh -c '! find runtime/state -type f ! -perm 600 | grep -q .'
+t "state files are 0600, the ones a container mounts 0640" sh -c '! find runtime/state -type f ! -perm 600 ! -perm 640 | grep -q .'
 t "unseal key is 32 bytes" sh -c '[ "$(wc -c <runtime/state/openbao/server/unseal.key | tr -d " ")" = 32 ]'
 before=$(openssl dgst -sha256 -r runtime/state/openbao/server/unseal.key runtime/state/secrets.env runtime/state/pki/ca.key)
 ./scripts/runtime/generate.sh >/dev/null

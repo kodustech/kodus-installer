@@ -98,15 +98,14 @@ umask 077
     echo "KODUS_RUNTIME_HUB_IMAGE=$HUB_IMAGE"
     echo "KODUS_RUNTIME_WORKER_IMAGE=$WORKER_IMAGE"
     echo "KODUS_RUNTIME_OPENBAO_IMAGE=$OPENBAO_IMAGE"
-} >"$RT_STATE/compose.env"
-[ "$(id -u)" = 0 ] && chown 1000:1000 "$RT_STATE/compose.env"
+} | rt_write "$RT_STATE/compose.env"
 rm -f "$RT_STATE/compose.env.uninstalled"
 # The cell release that fits this hub, for cell-host.sh --bundle (once).
 conf="$RT_STATE/cell-host/cell-host.conf"
-grep -v '^KODUS_RUNTIME_CELL_RELEASE=' "$conf" >"$conf.new" || true
-printf 'KODUS_RUNTIME_CELL_RELEASE=%s\n' "$CELL_RELEASE" >>"$conf.new"
-mv "$conf.new" "$conf"
-[ "$(id -u)" = 0 ] && chown 1000:1000 "$conf"
+{
+    grep -v '^KODUS_RUNTIME_CELL_RELEASE=' "$conf" || true
+    printf 'KODUS_RUNTIME_CELL_RELEASE=%s\n' "$CELL_RELEASE"
+} | rt_write "$conf"
 
 rt_compose config -q || rt_die "docker compose rejected the Runtime configuration"
 rt_ok "Configuration valid."

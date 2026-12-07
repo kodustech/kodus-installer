@@ -29,15 +29,27 @@ if [ -s "$RT_STATE/openbao/server/unseal.key" ] && [ "$FORCE" = 0 ]; then
     rt_die "$RT_STATE already holds an install; --force replaces it (and its unseal key)"
 fi
 
+umask 077
+rt_state_guard
+# The archive is data: only regular files and directories, relative paths
+# that stay inside runtime/state. A link would make the restore (and every
+# later write as root) land outside it.
+listing=$(tar -tvzf "$FROM/runtime-state.tar.gz") || rt_die "$FROM/runtime-state.tar.gz cannot be read"
+bad=$(printf '%s\n' "$listing" | awk 'NF && substr($1, 1, 1) != "-" && substr($1, 1, 1) != "d"' | head -n1)
+[ -z "$bad" ] || rt_die "$FROM/runtime-state.tar.gz holds an entry that is not a regular file or directory: $bad"
+bad=$(tar -tzf "$FROM/runtime-state.tar.gz" | grep -E '^/|(^|/)\.\.(/|$)' | head -n1 || true)
+[ -z "$bad" ] || rt_die "$FROM/runtime-state.tar.gz holds a path outside the state directory: $bad"
+
 if [ -f "$RT_STATE/compose.env" ]; then
     rt_compose stop runtime-worker runtime-hub runtime-openbao >/dev/null 2>&1 || true
 fi
-umask 077
-mkdir -p "$RT_STATE"
-tar -C "$RT_STATE" -xzf "$FROM/runtime-state.tar.gz"
-cp "$KEY" "$RT_STATE/openbao/server/unseal.key"
-chmod 600 "$RT_STATE/openbao/server/unseal.key"
-[ "$(id -u)" = 0 ] && chown -R 1000:1000 "$RT_STATE"
+# Root's files whatever the archive says (a backup of an older install has
+# uid 1000 on them).
+tar -C "$RT_STATE" --no-same-owner --no-same-permissions -xzf "$FROM/runtime-state.tar.gz"
+rt_state_guard
+mkdir -p "$RT_STATE/openbao/server"
+rt_copy "$KEY" "$RT_STATE/openbao/server/unseal.key"
+rt_state_perms
 
 use_local_db=$(rt_env_get "$RT_ROOT/.env" USE_LOCAL_DB)
 [ "${use_local_db:-true}" = false ] || rt_compose up -d --wait db_kodus_postgres

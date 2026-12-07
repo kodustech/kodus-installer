@@ -158,6 +158,13 @@ sudo scripts/runtime/install.sh --hub-host runtime.example.com \
     --openbao-host 10.0.0.5 --evidence-url https://runtime-evidence.example.com
 ```
 
+The Runtime's scripts run as root and `runtime/state` is root's: the scripts refuse a `runtime/state` (or a parent of
+it inside this checkout, `runtime/`) that is a symbolic link, is not owned by root or is writable by other users. Root
+runs this checkout's scripts, so keep the checkout root's (`sudo chown -R root:root <checkout>`, then `sudo git pull` to
+update it). An install made by an earlier version left `runtime/state` to uid 1000: check that it holds no symbolic link
+(`sudo find runtime/state -type l`), then `sudo chown root:root runtime && sudo chown -R root:root runtime/state` and
+run `install.sh` again. With the Runtime installed, `scripts/install.sh` (the product's) also runs with `sudo`.
+
 - `--hub-host`: the name or address cell hosts use for the hub; it goes in the hub's certificate.
 - `--openbao-host`: where cell hosts reach OpenBao (default: the hub host); goes in OpenBao's certificate. Set
   `--openbao-bind` to the interface that address is on (default `127.0.0.1`: only this host). For a cell on the Kodus
@@ -241,7 +248,7 @@ sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir`, 
 ## Verify
 
 ```bash
-scripts/runtime/smoke.sh --org <organizationId>
+sudo scripts/runtime/smoke.sh --org <organizationId>
 ```
 
 It checks that OpenBao is unsealed, the hub healthy, the runtime-worker running and a cell connected; then it opens a
@@ -265,7 +272,7 @@ API is not started: `KODUS_RUNTIME_TEST_NO_PRODUCT`).
 ## Upgrade
 
 ```bash
-scripts/runtime/upgrade.sh --release <new product release> --backup-dir /backups/runtime-$(date +%F) --unseal-key-out /secure/unseal-$(date +%F).key
+sudo scripts/runtime/upgrade.sh --release <new product release> --backup-dir /backups/runtime-$(date +%F) --unseal-key-out /secure/unseal-$(date +%F).key
 ```
 
 It waits for the claims in flight to end, stops the runtime-worker, backs up, then re-runs `install.sh`: the hub first
@@ -287,7 +294,7 @@ were kept leaves the current ones, which pass flags it does not know);
 ## Backup and restore
 
 ```bash
-scripts/runtime/backup.sh --out /backups/runtime --unseal-key-out /secure/openbao-unseal.key
+sudo scripts/runtime/backup.sh --out /backups/runtime --unseal-key-out /secure/openbao-unseal.key
 ```
 
 - `kodus_runtime.dump`, `kodus_openbao.dump` (every org secret, encrypted under the unseal key), `runtime-state.tar.gz`
@@ -299,12 +306,12 @@ scripts/runtime/backup.sh --out /backups/runtime --unseal-key-out /secure/openba
 - Cell hosts: `cell-host.sh backup --out cell.tgz` saves the identity, local PKI, config and the bake catalog
   (`/var/lib/kodus-cell/state/bakes`). Re-registering a cell instead makes a new cell.
 
-Restore after the product database: `scripts/runtime/restore.sh --from /backups/runtime --unseal-key
+Restore after the product database: `sudo scripts/runtime/restore.sh --from /backups/runtime --unseal-key
 /secure/openbao-unseal.key`, then `scripts/runtime/install.sh`.
 
 ## Uninstall
 
-- Control plane: `scripts/runtime/uninstall.sh` removes the services and recreates the API and the worker without the
+- Control plane: `sudo scripts/runtime/uninstall.sh` removes the services and recreates the API and the worker without the
   Runtime; data stays. `--purge-data --i-have-a-backup` also drops `kodus_runtime`, `kodus_openbao`, the roles, the
   RabbitMQ user, the evidence volume and `runtime/state`.
 - Cell host: `sudo scripts/runtime/cell-host.sh uninstall --purge` (units, containers and networks of the cell, `kodus-cell-enforcers` included,
@@ -338,7 +345,7 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 
 | Path | Secret | What |
 |---|---|---|
-| `runtime/state/` (gitignored, 0600, uid 1000) | yes | Everything generated: `secrets.env`, env files, `pki/`, `openbao/`, `cell-host/` |
+| `runtime/state/` (gitignored, root's: directories 0700, files 0600) | yes | Everything generated: `secrets.env`, env files, `pki/`, `openbao/`, `cell-host/`. The files a container mounts (`pki/` but the worker CA key, `openbao/ca.pem`, `openbao/server/`, `openbao/policies/`) are 0640, group 60420, which the containers join with `group_add` and no login user is in |
 | `runtime/state/openbao/server/unseal.key` | the vault | OpenBao's static unseal key |
 | `runtime/compatibility.tsv`, `runtime/images.lock`, `runtime/gvisor.tsv` | no | What fits what, by digest |
 | `runtime/openbao/`, `runtime/sql/` | no | Vendored from `kodus-ai` (`scripts/runtime/sync-from-kodus-ai.sh --check`) |

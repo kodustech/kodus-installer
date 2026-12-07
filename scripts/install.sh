@@ -382,6 +382,10 @@ wait_for_postgres() {
 # Kody Runtime, once scripts/runtime/install.sh set it up: the API and the
 # worker keep its env across product upgrades (docs/runtime.md). Its own
 # services sit behind the `runtime` profile and are left as they are here.
+if [ -d runtime/state ] && [ ! -r runtime/state ]; then
+    echo -e "${RED}Kody Runtime is installed and runtime/state is root's: run this with sudo, or the API and the worker would lose the Runtime env.${NC}" >&2
+    exit 1
+fi
 if [ -f runtime/state/compose.env ] && [ "$DOCKER_COMPOSE" = "docker compose" ]; then
     DOCKER_COMPOSE="docker compose --env-file .env --env-file runtime/state/compose.env -f docker-compose.yml -f docker-compose.runtime.yml"
     # Compose loads docker-compose.override.yml only when no -f is given.

@@ -51,7 +51,7 @@ tm() { KODUS_RUNTIME_TEST_MODE=1 "$@"; } # a test-mode run
 d() { printf 'example.invalid/kodus-runtime-%s@sha256:%064d' "$1" 0; }
 HUB_IMG=$(d hub) WORKER_IMG=$(d worker)
 install_check() { # a test-mode install --check: generates runtime/state, starts nothing
-    tm env KODUS_RUNTIME_SKIP_CHOWN=1 KODUS_RUNTIME_HUB_IMAGE="$HUB_IMG" KODUS_RUNTIME_WORKER_IMAGE="$WORKER_IMG" \
+    tm env KODUS_RUNTIME_HUB_IMAGE="$HUB_IMG" KODUS_RUNTIME_WORKER_IMAGE="$WORKER_IMG" \
         ./scripts/runtime/install.sh --check --release unreleased "$@"
 }
 
@@ -92,6 +92,78 @@ install_check --hub-host runtime.example.internal --evidence-url https://runtime
 t "threat: a KODUS_RUNTIME_HUB_IMAGE in the caller's env overrides the pinned hub in compose" sh -c '
     KODUS_RUNTIME_HUB_IMAGE=evil.invalid/hub:latest ./scripts/runtime/compose.sh config --format json 2>/dev/null |
         jq -e --arg h "$1" ".services[\"runtime-hub\"].image == \$h" >/dev/null' _ "$HUB_IMG"
+
+# --- runtime/state: root's; only what a container mounts is group-readable ----
+# (in test mode the caller stands in for root: same modes, no chgrp)
+ST=runtime/state
+t "threat: the login user (uid 1000) is handed runtime/state (chown 1000)" sh -c '
+    ! grep -nE "chown (-R )?1000" scripts/runtime/generate.sh scripts/runtime/restore.sh scripts/runtime/install.sh'
+expected_shared() { # the files a container mounts, and every file of the dirs OpenBao mounts
+    printf '%s\n' pki/ca.pem pki/ca.key pki/hub.pem pki/hub.key pki/worker-ca.pem pki/worker.pem pki/worker.key openbao/ca.pem
+    (cd "$ST" && find openbao/server openbao/policies -type f)
+}
+t "threat: uid 1000 or any other user reads the unseal key, CA keys or secrets (mode)" sh -c '
+    [ -z "$(find runtime/state -perm -004 -o -type f -perm -020 -o -type d -perm -020)" ]'
+t "threat: a state file no container mounts is readable beyond root" sh -c '
+    shared=$(cd runtime/state && find . -type f -perm -040 | sed "s|^\./||" | sort)
+    [ "$shared" = "$(printf "%s\n" "$1" | sort)" ] || { printf "group-readable:\n%s\nexpected:\n%s\n" "$shared" "$1"; exit 1; }
+    [ -z "$(cd runtime/state && find . -type f ! -perm -040 ! -perm 600)" ]' _ "$(expected_shared)"
+t "  ... the worker CA key, OpenBao's CA key, secrets.env and the cell-host bundle are root's only" sh -c '
+    for f in pki/worker-ca.key openbao/openbao-ca.key openbao/tls.key secrets.env settings.env init.env hub.env cell-host/injector-secret-id; do
+        [ "$(ls -n "runtime/state/$f" | cut -c1-10)" = "-rw-------" ] || { echo "$f"; ls -n "runtime/state/$f"; exit 1; }
+    done'
+t "  ... directories are 0700, the two OpenBao mounts 0750" sh -c '
+    [ -z "$(cd runtime/state && find . -type d ! -perm 700 ! -path ./openbao/server ! -path ./openbao/policies)" ] &&
+    [ "$(ls -nd runtime/state/openbao/server | cut -c1-10)" = drwxr-x--- ]'
+./scripts/runtime/compose.sh config --format json >"$TMP/config.json" 2>/dev/null
+t "threat: the containers read their files as uid 1000 (no dedicated group)" sh -c '
+    gid=$(bash -c ". scripts/runtime/lib.sh && printf %s \"\$RT_FILES_GID\"") && [ "$gid" -ge 60000 ] &&
+    jq -e --arg g "$gid" "[.services[\"api\",\"runtime-hub\",\"runtime-worker\",\"runtime-openbao\"].group_add // [] | map(tostring) | index(\$g) != null] | all" "$1/config.json"' _ "$TMP"
+t "threat: generate.sh does not hand the mounted files to the container group as root" sh -c '
+    grep -n "chgrp" scripts/runtime/lib.sh | grep -F "RT_FILES_GID" >/dev/null && grep -n "chown -R -h 0:0" scripts/runtime/lib.sh >/dev/null'
+
+regen() { install_check --hub-host runtime.example.internal --evidence-url https://runtime-evidence.example.internal; }
+refused_untouched() { # refused_untouched TARGET: regen refuses for a symbolic link and TARGET stays absent or empty
+    local out
+    out=$(regen 2>&1) && { echo "not refused"; return 1; }
+    if [ -e "$1" ] && { [ ! -d "$1" ] || [ -n "$(ls -A "$1")" ]; }; then echo "written through the link: $1"; return 1; fi
+    printf '%s' "$out" | grep -F "symbolic link" >/dev/null || { echo "refused for another reason: $out"; return 1; }
+}
+ln -s "$TMP/cron-target" "$ST/cell-host/cell-host.conf.new"
+t "threat: root writes through a symlink planted at cell-host/cell-host.conf.new (/etc/cron.d)" refused_untouched "$TMP/cron-target"
+rm -f "$ST/cell-host/cell-host.conf.new"
+mv "$ST/settings.env" "$TMP/settings.keep" && ln -s "$TMP/settings-target" "$ST/settings.env"
+t "threat: root writes through a symlink planted at settings.env" refused_untouched "$TMP/settings-target"
+rm -f "$ST/settings.env" && mv "$TMP/settings.keep" "$ST/settings.env"
+: >"$TMP/outside" && ln "$TMP/outside" "$ST/hardlink"
+t "threat: a hard link in runtime/state to a file elsewhere gets root's chmod/chgrp" fails_with "hard link" regen
+rm -f "$ST/hardlink"
+chmod o+w runtime
+t "threat: a parent of runtime/state writable by others lets them swap it" fails_with "writable by other users" regen
+chmod o-w runtime
+mv "$ST" "$TMP/state.keep" && mkdir "$TMP/evil-state" && ln -s "$TMP/evil-state" "$ST"
+t "threat: runtime/state is a symlink to another user's directory" refused_untouched "$TMP/evil-state"
+rm -f "$ST" && mv "$TMP/state.keep" "$ST"
+t "threat: runtime/state owned by another user than root" fails_with "is owned by uid" \
+    bash -c '. scripts/runtime/lib.sh && rt_check_dir runtime/state 0'
+t "threat: generate.sh runs for a non-root caller outside test mode" fails_with "run as root" \
+    ./scripts/runtime/generate.sh --hub-host runtime.example.internal
+t "  ... and compose.sh says so instead of a missing compose.env" sh -c '
+    if [ "$(id -u)" = 0 ]; then exit 0; fi; chmod 000 runtime/state
+    out=$(./scripts/runtime/compose.sh config -q 2>&1); rc=$?; chmod 700 runtime/state
+    [ "$rc" != 0 ] && printf "%s" "$out" | grep -F "run it with sudo" >/dev/null || { echo "$out"; exit 1; }'
+
+# A backup archive is data: an entry that is a link or leaves the directory is refused.
+mkdir -p "$TMP/bk/src/cell-host" "$TMP/rs-parent"
+printf x >"$TMP/bk/kodus_runtime.dump" && printf x >"$TMP/bk/kodus_openbao.dump"
+ln -s "$TMP/restore-target" "$TMP/bk/src/cell-host/cell-host.conf"
+tar -C "$TMP/bk/src" -czf "$TMP/bk/runtime-state.tar.gz" .
+openssl rand -out "$TMP/bk.key" 32
+t "threat: a backup archive with a symlink makes restore write outside runtime/state" sh -c '
+    out=$(KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_STATE="$0/rs-parent/state" ./scripts/runtime/restore.sh --from "$0/bk" --unseal-key "$0/bk.key" 2>&1)
+    [ ! -e "$0/rs-parent/state/cell-host/cell-host.conf" ] && [ ! -e "$0/restore-target" ] || { echo "the link was restored"; exit 1; }
+    printf "%s" "$out" | grep -F "not a regular file or directory" >/dev/null || { echo "not refused: $out"; exit 1; }' "$TMP"
+t "threat: restore keeps the archive's owner (uid 1000) on the restored files" sh -c 'grep -n -- "--no-same-owner" scripts/runtime/restore.sh >/dev/null'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -44,6 +44,112 @@ RT_LOCK=$(rt_hook KODUS_RUNTIME_IMAGES_LOCK "$RT_DATA/images.lock")
 # shellcheck disable=SC2034
 RT_GVISOR=$(rt_hook KODUS_RUNTIME_GVISOR_PINS "$RT_DATA/gvisor.tsv")
 
+# --- runtime/state ------------------------------------------------------------
+# Root's: directories 0700, files 0600, written atomically. The files a
+# container mounts (and the two directories OpenBao mounts) are 0640/0750,
+# group RT_FILES_GID: the containers keep their image's uid (1000) and read
+# them through `group_add` (docker-compose.runtime.yml). No login user is in
+# that group, so uid 1000 on the host (usually the first login user) reads
+# nothing of it. In test mode, for a caller that is not root, that caller
+# stands in for root (same modes, no chgrp).
+RT_FILES_GID=60420
+RT_SHARED_FILES="pki/ca.pem pki/ca.key pki/hub.pem pki/hub.key pki/worker-ca.pem pki/worker.pem pki/worker.key openbao/ca.pem"
+RT_SHARED_DIRS="openbao/server openbao/policies"
+
+# rt_state_owner: the uid runtime/state belongs to.
+rt_state_owner() {
+    if [ "$(id -u)" != 0 ] && rt_test_mode; then id -u; else echo 0; fi
+}
+
+# rt_uid_of PATH: the numeric owner, without following a symbolic link.
+rt_uid_of() { ls -nd "$1" | awk '{ print $3 }'; }
+
+# rt_check_dir DIR UID: refuses a symbolic link, a directory owned by another
+# uid, and one other users can write to (they could swap what is inside).
+rt_check_dir() {
+    [ ! -L "$1" ] || rt_die "$1 is a symbolic link: runtime/state and its parents must be real directories"
+    [ -d "$1" ] || rt_die "$1 is not a directory"
+    local uid
+    uid=$(rt_uid_of "$1")
+    [ "$uid" = "$2" ] || rt_die "$1 is owned by uid $uid, not $2: runtime/state and its parents in this checkout are root's (sudo chown root:root $1)"
+    if [ -n "$(find "$1" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]; then
+        rt_die "$1 is writable by other users: chmod go-w $1"
+    fi
+}
+
+# rt_state_guard: before anything reads or writes runtime/state as root. Run
+# as root (or in test mode); RT_STATE and each parent up to this checkout's
+# root are real directories of the owner that only it can write; nothing
+# inside is a symbolic link or a hard link. Creates RT_STATE when missing.
+rt_state_guard() {
+    local uid d parent dirs=() i
+    uid=$(rt_state_owner)
+    [ "$uid" = "$(id -u)" ] || rt_die "run as root (sudo): runtime/state is root's"
+    d=$RT_STATE
+    while :; do
+        parent=$(dirname "$d")
+        case "$parent/" in "$RT_ROOT"/?*) dirs+=("$parent"); d=$parent ;; *) break ;; esac
+    done
+    i=${#dirs[@]}
+    while [ "$i" -gt 0 ]; do
+        i=$((i - 1))
+        rt_check_dir "${dirs[$i]}" "$uid"
+    done
+    if [ ! -e "$RT_STATE" ] && [ ! -L "$RT_STATE" ]; then
+        (umask 077 && mkdir -p "$RT_STATE")
+    fi
+    rt_check_dir "$RT_STATE" "$uid"
+    chmod 700 "$RT_STATE"
+    if [ -n "$(find "$RT_STATE" -type l | head -n1)" ]; then
+        rt_die "$RT_STATE holds a symbolic link ($(find "$RT_STATE" -type l | head -n1)): remove it, nothing there is one"
+    fi
+    if [ -n "$(find "$RT_STATE" -type f -links +1 | head -n1)" ]; then
+        rt_die "$RT_STATE holds a hard link ($(find "$RT_STATE" -type f -links +1 | head -n1)): remove it"
+    fi
+    if [ "$uid" = 0 ] && [ "$(rt_uid_of "$RT_ROOT")" != 0 ]; then
+        rt_warn "$RT_ROOT is owned by uid $(rt_uid_of "$RT_ROOT"): whoever can write this checkout can change the scripts root runs"
+    fi
+}
+
+# rt_write FILE: stdin into FILE atomically (a temporary file in the same
+# directory, then a rename), 0600. Refuses a symbolic link or anything but a
+# regular file at FILE: never writes through one.
+rt_write() {
+    local dest=$1 tmp
+    [ ! -L "$dest" ] || rt_die "$dest is a symbolic link: refusing to write through it"
+    [ ! -e "$dest" ] || [ -f "$dest" ] || rt_die "$dest is not a regular file"
+    tmp=$(mktemp "$(dirname "$dest")/.rt-write.XXXXXX") || rt_die "cannot write in $(dirname "$dest")"
+    if ! cat >"$tmp"; then
+        rm -f "$tmp"
+        rt_die "could not write $dest"
+    fi
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$dest"
+}
+# rt_copy SRC DEST: rt_write DEST from SRC.
+rt_copy() { rt_write "$2" <"$1"; }
+
+# rt_state_perms: the final modes and owners of runtime/state.
+rt_state_perms() {
+    local f d
+    if [ "$(id -u)" = 0 ]; then
+        chown -R -h 0:0 "$RT_STATE"
+    fi
+    find "$RT_STATE" -type d -exec chmod 700 {} +
+    find "$RT_STATE" -type f -exec chmod 600 {} +
+    for d in $RT_SHARED_DIRS; do
+        [ -d "$RT_STATE/$d" ] || continue
+        chmod 750 "$RT_STATE/$d"
+        find "$RT_STATE/$d" -type f -exec chmod 640 {} +
+        [ "$(id -u)" != 0 ] || chgrp -R -h "$RT_FILES_GID" "$RT_STATE/$d"
+    done
+    for f in $RT_SHARED_FILES; do
+        [ -f "$RT_STATE/$f" ] || continue
+        chmod 640 "$RT_STATE/$f"
+        [ "$(id -u)" != 0 ] || chgrp -h "$RT_FILES_GID" "$RT_STATE/$f"
+    done
+}
+
 # rt_rows FILE: the data lines of a tab-separated table (no comments, no blanks).
 rt_rows() {
     grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1" || true
@@ -171,6 +277,7 @@ rt_require_cmds() {
 rt_compose() {
     local override=() extra drop=() v
     [ ! -f "$RT_ROOT/docker-compose.override.yml" ] || override=(-f "$RT_ROOT/docker-compose.override.yml")
+    [ ! -d "$RT_STATE" ] || [ -r "$RT_STATE" ] || rt_die "$RT_STATE is root's: run it with sudo"
     [ -f "$RT_STATE/compose.env" ] || rt_die "$RT_STATE/compose.env is missing: run scripts/runtime/install.sh first"
     extra=$(rt_hook KODUS_RUNTIME_COMPOSE_EXTRA '')
     if ! rt_test_mode; then

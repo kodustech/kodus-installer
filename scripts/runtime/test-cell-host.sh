@@ -36,7 +36,7 @@ export DEBIAN_FRONTEND=noninteractive
 export KODUS_RUNTIME_TEST_MODE=1
 apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends curl ca-certificates openssl bzip2 systemd jq >/dev/null 2>&1
-mkdir -p /tmp/cp && (cd /installer && tar -cf - --exclude ./runtime/state .) | tar -C /tmp/cp -xf -
+mkdir -p /tmp/cp && (cd /installer && tar -cf - --exclude ./runtime/state .) | tar -C /tmp/cp --no-same-owner -xf -
 CH=/tmp/cp/scripts/runtime/cell-host.sh
 
 # A docker that answers like a rootful Engine 27 whose runtimes are STUB_RUNTIMES.

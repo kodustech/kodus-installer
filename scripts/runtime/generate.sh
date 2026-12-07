@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Generates everything the Kody Runtime control plane needs that is secret or
-# host-specific, into the state directory (runtime/state by default,
-# KODUS_RUNTIME_STATE to move it). Never prints a value, never writes into a
-# tracked file. Safe to re-run: what must survive (passwords, the sealing key,
+# host-specific, into the state directory runtime/state (KODUS_RUNTIME_STATE
+# moves it in test mode only). Never prints a value, never writes into a
+# tracked file. Runs as root: runtime/state is root's (directories 0700, files
+# 0600); only the files a container mounts are 0640, group 60420, which the
+# containers read through group_add (scripts/runtime/lib.sh, RT_FILES_GID).
+# Every file is written atomically and never through a symbolic link. Safe to re-run: what must survive (passwords, the sealing key,
 # the CAs, OpenBao's unseal key and AppRole ids) is generated once; the env
 # files and the pgpass are derived again from it and from .env on every run,
 # and leaf certificates are re-issued when missing, expiring within 30 days,
@@ -61,17 +64,10 @@ done
 rt_require_cmds openssl awk sed grep
 [ -f "$ENV_FILE" ] || rt_die "$ENV_FILE not found: the product install comes first (docs/compose.md)"
 
-if [ "$(id -u)" = 0 ]; then
-    OWNER=root
-elif [ "$(id -u)" = 1000 ] || [ "$(rt_hook KODUS_RUNTIME_SKIP_CHOWN 0)" = 1 ]; then
-    OWNER=self
-else
-    rt_die "run as root (sudo) or as uid 1000: the Runtime and product containers read these files as uid 1000"
-fi
-
 umask 077
+rt_state_guard
 mkdir -p "$RT_STATE"/pki "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
-chmod 700 "$RT_STATE" "$RT_STATE"/pki "$RT_STATE"/openbao "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
+chmod 700 "$RT_STATE"/pki "$RT_STATE"/openbao "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
 
 # --- settings (non-secret, persisted) ---------------------------------------
 SETTINGS="$RT_STATE/settings.env"
@@ -106,7 +102,7 @@ case "$EVIDENCE_URL" in
 esac
 [ "$ev_ok" = 1 ] || rt_die "--evidence-url $EVIDENCE_URL: the runtime-worker takes https://<DNS name> or http://<one-label name> only, never an IP (cells upload there). The default, http://<hub-host>:3420, works only for a one-label hub host: pass --evidence-url https://<name behind your TLS proxy>"
 case "$GIT_API" in https://*) ;; *) rt_die "--git-api must be an https URL" ;; esac
-cat >"$SETTINGS" <<EOF
+rt_write "$SETTINGS" <<EOF
 RUNTIME_HUB_HOST=$HUB_HOST
 RUNTIME_OPENBAO_HOST=$OPENBAO_HOST
 RUNTIME_EVIDENCE_PUBLIC_URL=$EVIDENCE_URL
@@ -120,13 +116,13 @@ EOF
 
 # --- generated once ---------------------------------------------------------
 SECRETS="$RT_STATE/secrets.env"
-touch "$SECRETS"
+[ -e "$SECRETS" ] || rt_write "$SECRETS" </dev/null
 secret() { # secret NAME: generated once, kept across runs and upgrades
     local v
     v=$(rt_env_get "$SECRETS" "$1")
     if [ -z "$v" ]; then
         v=$(openssl rand -hex 32)
-        printf '%s=%s\n' "$1" "$v" >>"$SECRETS"
+        { cat "$SECRETS"; printf '%s=%s\n' "$1" "$v"; } | rt_write "$SECRETS"
     fi
     printf '%s' "$v"
 }
@@ -142,25 +138,25 @@ EVIDENCE_SECRET=$(secret RUNTIME_EVIDENCE_SIGNING_SECRET)
 OB="$RT_STATE/openbao/server"
 # The static seal key: losing it loses the vault. Kept apart from the database
 # backup (scripts/runtime/backup.sh writes it to its own destination).
-[ -s "$OB/unseal.key" ] || openssl rand -out "$OB/unseal.key" 32
+[ -s "$OB/unseal.key" ] || openssl rand 32 | rt_write "$OB/unseal.key"
 for f in api-role-id api-secret-id injector-role-id injector-secret-id; do
     # No trailing newline: OpenBao's self-init reads the file as is. OpenBao
     # registers them at its first start only, so they never change after it.
-    [ -s "$OB/$f" ] || openssl rand -hex 24 | tr -d '\n' >"$OB/$f"
+    [ -s "$OB/$f" ] || openssl rand -hex 24 | tr -d '\n' | rt_write "$OB/$f"
 done
 
 # --- PKI --------------------------------------------------------------------
-key() { openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$1"; }
+key() { openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt | rt_write "$1"; }
 ca() { # ca DIR NAME CN: a CA kept for ten years, generated once
     [ -s "$1/$2.pem" ] && [ -s "$1/$2.key" ] && return 0
     key "$1/$2.key"
     openssl req -x509 -new -key "$1/$2.key" -sha256 -days 3650 -subj "/O=kodus-runtime/CN=$3" \
         -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" \
-        -out "$1/$2.pem" 2>/dev/null
+        2>/dev/null | rt_write "$1/$2.pem"
 }
 # leaf DIR NAME SUBJECT EKU SAN CA_DIR CA_NAME: a 397-day certificate
 leaf() {
-    local dir=$1 name=$2 subj=$3 eku=$4 san=$5 cadir=$6 caname=$7 want
+    local dir=$1 name=$2 subj=$3 eku=$4 san=$5 cadir=$6 caname=$7 want csr ext
     want="$subj|$eku|$san"
     if [ "$ROTATE" = 0 ] && [ -s "$dir/$name.pem" ] && [ -s "$dir/$name.key" ] &&
         [ "$(cat "$dir/.$name.names" 2>/dev/null)" = "$want" ] &&
@@ -168,17 +164,18 @@ leaf() {
         return 0
     fi
     key "$dir/$name.key"
-    openssl req -new -key "$dir/$name.key" -subj "$subj" -out "$dir/$name.csr"
+    csr=$(mktemp "$dir/.csr.XXXXXX") ext=$(mktemp "$dir/.ext.XXXXXX")
+    openssl req -new -key "$dir/$name.key" -subj "$subj" -out "$csr"
     {
         echo "basicConstraints=critical,CA:FALSE"
         echo "keyUsage=critical,digitalSignature"
         echo "extendedKeyUsage=$eku"
         [ -n "$san" ] && echo "subjectAltName=$san"
-    } >"$dir/$name.ext"
-    openssl x509 -req -in "$dir/$name.csr" -CA "$cadir/$caname.pem" -CAkey "$cadir/$caname.key" -CAcreateserial \
-        -sha256 -days 397 -extfile "$dir/$name.ext" -out "$dir/$name.pem" 2>/dev/null
-    rm -f "$dir/$name.csr" "$dir/$name.ext" "$cadir/$caname.srl"
-    printf '%s' "$want" >"$dir/.$name.names"
+    } >"$ext"
+    openssl x509 -req -in "$csr" -CA "$cadir/$caname.pem" -CAkey "$cadir/$caname.key" -set_serial "0x$(openssl rand -hex 16)" \
+        -sha256 -days 397 -extfile "$ext" 2>/dev/null | rt_write "$dir/$name.pem"
+    rm -f "$csr" "$ext"
+    printf '%s' "$want" | rt_write "$dir/.$name.names"
 }
 san_of() { # san_of HOST: DNS: or IP: entry
     if printf '%s' "$1" | grep -E '^[0-9]+(\.[0-9]+){3}$|:' >/dev/null; then printf 'IP:%s' "$1"; else printf 'DNS:%s' "$1"; fi
@@ -193,20 +190,20 @@ leaf "$P" worker "/O=kodus-runtime/OU=worker/CN=runtime-worker" clientAuth "" "$
 
 OBCA="$RT_STATE/openbao"
 ca "$OBCA" openbao-ca "Kody Runtime OpenBao CA"
-cp "$OBCA/openbao-ca.pem" "$OBCA/ca.pem"
+rt_copy "$OBCA/openbao-ca.pem" "$OBCA/ca.pem"
 leaf "$OBCA" tls "/O=kodus-runtime/OU=openbao/CN=runtime-openbao" serverAuth \
     "DNS:runtime-openbao,DNS:localhost,IP:127.0.0.1,$(san_of "$OPENBAO_HOST")" "$OBCA" openbao-ca
-cp "$OBCA/tls.pem" "$OB/tls.pem"
-cp "$OBCA/tls.key" "$OB/tls.key"
+rt_copy "$OBCA/tls.pem" "$OB/tls.pem"
+rt_copy "$OBCA/tls.key" "$OB/tls.key"
 
 # --- policies ---------------------------------------------------------------
-cp "$RT_DATA/openbao/policies/kodus-runtime-api.hcl" "$RT_STATE/openbao/policies/"
+rt_copy "$RT_DATA/openbao/policies/kodus-runtime-api.hcl" "$RT_STATE/openbao/policies/kodus-runtime-api.hcl"
 if [ -n "$INJECTOR_ORG" ]; then
     printf '%s' "$INJECTOR_ORG" | grep -E '^[A-Za-z0-9-]{1,64}$' >/dev/null || rt_die "--injector-org must be an organization id"
     sed "s|runtime-kv/data/orgs/+/secrets/+|runtime-kv/data/orgs/$INJECTOR_ORG/secrets/+|" \
-        "$RT_DATA/openbao/policies/kodus-runtime-injector.hcl" >"$RT_STATE/openbao/policies/kodus-runtime-injector.hcl"
+        "$RT_DATA/openbao/policies/kodus-runtime-injector.hcl" | rt_write "$RT_STATE/openbao/policies/kodus-runtime-injector.hcl"
 else
-    cp "$RT_DATA/openbao/policies/kodus-runtime-injector.hcl" "$RT_STATE/openbao/policies/"
+    rt_copy "$RT_DATA/openbao/policies/kodus-runtime-injector.hcl" "$RT_STATE/openbao/policies/kodus-runtime-injector.hcl"
 fi
 
 # --- derived from .env and the secrets --------------------------------------
@@ -229,12 +226,12 @@ PG="$PG_HOST:$PG_PORT"
 RT_DB_URL="postgres://kodus_runtime:$PG_PW@$PG/kodus_runtime"
 RT_MQ_URL="$MQ_SCHEME://kodus_runtime:$MQ_PW@$MQ_HOST:$MQ_PORT/$MQ_VHOST?heartbeat=60"
 
-cat >"$RT_STATE/hub.env" <<EOF
+rt_write "$RT_STATE/hub.env" <<EOF
 RUNTIME_DATABASE_URL=$RT_DB_URL
 RUNTIME_RABBITMQ_URL=$RT_MQ_URL
 RUNTIME_PRODUCT_SECRETS_READ_URL=postgres://kodus_runtime_secrets_reader:$SECRETS_READER_PW@$PG/$PRODUCT_DB
 EOF
-cat >"$RT_STATE/runtime-worker.env" <<EOF
+rt_write "$RT_STATE/runtime-worker.env" <<EOF
 RUNTIME_DATABASE_URL=$RT_DB_URL
 RUNTIME_RABBITMQ_URL=$RT_MQ_URL
 RUNTIME_SECRET_SEAL_KEY=$SEAL_KEY
@@ -243,7 +240,7 @@ EOF
 # Later env files win in compose: this overrides .env's SANDBOX_PROVIDER.
 SANDBOX_PROVIDER_LINE='# SANDBOX_PROVIDER: as in .env (generate.sh --sandbox-provider runtime to move it to the cell)'
 [ "$SANDBOX" = runtime ] && SANDBOX_PROVIDER_LINE="SANDBOX_PROVIDER=runtime"
-cat >"$RT_STATE/product-api.env" <<EOF
+rt_write "$RT_STATE/product-api.env" <<EOF
 RUNTIME_ENABLED=true
 RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$READER_PW@$PG/kodus_runtime
 RUNTIME_STREAM_STORE=postgres
@@ -262,7 +259,7 @@ RUNTIME_OPENBAO_ROLE_ID_FILE=/runtime/openbao/api-role-id
 RUNTIME_OPENBAO_SECRET_ID_FILE=/runtime/openbao/api-secret-id
 $SANDBOX_PROVIDER_LINE
 EOF
-cat >"$RT_STATE/product-worker.env" <<EOF
+rt_write "$RT_STATE/product-worker.env" <<EOF
 RUNTIME_ENABLED=true
 RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$READER_PW@$PG/kodus_runtime
 RUNTIME_RUN_TOKEN_SECRET=$RUN_TOKEN_SECRET
@@ -270,34 +267,30 @@ RUNTIME_SECRET_SEAL_KEY=$SEAL_KEY
 RUNTIME_SANDBOX_URL=http://runtime-worker:3430
 $SANDBOX_PROVIDER_LINE
 EOF
-cat >"$RT_STATE/init.env" <<EOF
+rt_write "$RT_STATE/init.env" <<EOF
 RUNTIME_PG_PASSWORD=$PG_PW
 RUNTIME_READER_PG_PASSWORD=$READER_PW
 RUNTIME_SECRETS_READER_PG_PASSWORD=$SECRETS_READER_PW
 RUNTIME_OPENBAO_PG_PASSWORD=$OPENBAO_PG_PW
 EOF
 # OpenBao's Postgres client (pgx) reads the password from PGPASSFILE.
-printf '%s:%s:kodus_openbao:openbao:%s\n' "$PG_HOST" "$PG_PORT" "$OPENBAO_PG_PW" >"$OB/pgpass"
+printf '%s:%s:kodus_openbao:openbao:%s\n' "$PG_HOST" "$PG_PORT" "$OPENBAO_PG_PW" | rt_write "$OB/pgpass"
 
 # --- what a cell host needs -------------------------------------------------
 CH="$RT_STATE/cell-host"
-cp "$P/ca.pem" "$CH/hub-ca.pem"
-cp "$OBCA/ca.pem" "$CH/openbao-ca.pem"
-cp "$OB/injector-role-id" "$CH/injector-role-id"
-cp "$OB/injector-secret-id" "$CH/injector-secret-id"
-cat >"$CH/cell-host.conf" <<EOF
-# Written by scripts/runtime/generate.sh; read by scripts/runtime/cell-host.sh --bundle.
-HUB_URL=wss://$HUB_HOST:3410/cells
-OPENBAO_ADDR=https://$OPENBAO_HOST:8200
-GIT_API=$GIT_API
-EOF
+rt_copy "$P/ca.pem" "$CH/hub-ca.pem"
+rt_copy "$OBCA/ca.pem" "$CH/openbao-ca.pem"
+rt_copy "$OB/injector-role-id" "$CH/injector-role-id"
+rt_copy "$OB/injector-secret-id" "$CH/injector-secret-id"
 CELL_RELEASE=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_CELL_RELEASE)
-[ -z "$CELL_RELEASE" ] || printf 'KODUS_RUNTIME_CELL_RELEASE=%s\n' "$CELL_RELEASE" >>"$CH/cell-host.conf"
+{
+    echo "# Written by scripts/runtime/generate.sh; read by scripts/runtime/cell-host.sh --bundle."
+    echo "HUB_URL=wss://$HUB_HOST:3410/cells"
+    echo "OPENBAO_ADDR=https://$OPENBAO_HOST:8200"
+    echo "GIT_API=$GIT_API"
+    [ -z "$CELL_RELEASE" ] || echo "KODUS_RUNTIME_CELL_RELEASE=$CELL_RELEASE"
+} | rt_write "$CH/cell-host.conf"
 
-find "$RT_STATE" -type f -exec chmod 600 {} +
-find "$RT_STATE" -type d -exec chmod 700 {} +
-if [ "$OWNER" = root ]; then
-    chown -R 1000:1000 "$RT_STATE"
-fi
+rt_state_perms
 rt_ok "Runtime material written to $RT_STATE (values not printed)."
 rt_info "Back up $OB/unseal.key apart from the database backups: without it the vault cannot be read."

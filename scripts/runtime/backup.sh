@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$OUT" ] && [ -n "$KEY_OUT" ] || rt_die "--out and --unseal-key-out are both required"
+rt_state_guard
 [ -s "$RT_STATE/openbao/server/unseal.key" ] || rt_die "no Runtime install in $RT_STATE"
 umask 077
 mkdir -p "$OUT"

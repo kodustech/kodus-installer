@@ -14,7 +14,8 @@
 #   runtime-init     one-shot: the Runtime's Postgres roles, databases and grants
 #
 # Every value that is a secret is in a generated file under
-# ${KODUS_RUNTIME_STATE:-./runtime/state} (0600, gitignored, never committed).
+# ${KODUS_RUNTIME_STATE:-./runtime/state} (root's, gitignored, never committed;
+# the files a container mounts are 0640, group 60420, read through group_add).
 # Images are by digest; compose.env names them (scripts/runtime/lib.sh rt_image).
 
 x-runtime-logging: &runtime-logging
@@ -29,6 +30,9 @@ services:
   api:
     env_file:
       - path: ${KODUS_RUNTIME_STATE:-./runtime/state}/product-api.env
+    # The mounted files are root:60420 0640 (scripts/runtime/lib.sh RT_FILES_GID).
+    group_add:
+      - "60420"
     volumes:
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/ca.pem:/runtime/openbao/ca.pem:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/server/api-role-id:/runtime/openbao/api-role-id:ro
@@ -65,8 +69,12 @@ services:
     container_name: kodus-runtime-openbao
     profiles:
       - runtime
-    # The files scripts/runtime/generate.sh wrote are 0600, owned by uid 1000.
+    # The files scripts/runtime/generate.sh wrote are root's; the ones mounted
+    # here are 0640 (0750 directories), group 60420 (scripts/runtime/lib.sh
+    # RT_FILES_GID), which no login user is in.
     user: "1000:1000"
+    group_add:
+      - "60420"
     entrypoint: ["bao"]
     command: ["server", "-config=/openbao/config"]
     cap_add:
@@ -104,6 +112,8 @@ services:
       - runtime
     init: true
     user: "1000:1000"
+    group_add:
+      - "60420"
     env_file:
       - path: ${KODUS_RUNTIME_STATE:-./runtime/state}/hub.env
     environment:
@@ -152,6 +162,8 @@ services:
       - runtime
     init: true
     user: "1000:1000"
+    group_add:
+      - "60420"
     env_file:
       - path: ${KODUS_RUNTIME_STATE:-./runtime/state}/runtime-worker.env
     environment:
