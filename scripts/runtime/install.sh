@@ -5,10 +5,8 @@
 # and the worker. Re-run it to upgrade (scripts/runtime/upgrade.sh does) or
 # to change a setting; it keeps every generated secret.
 #
-# Usage: scripts/runtime/install.sh --cell-profile <profile> --hub-host <host> [options]
-#   --cell-profile docker-gvisor | docker-firecracker | kubernetes
-#                     how this install's cells will run (cell-host.sh checks the
-#                     host itself before a cell starts)
+# Usage: scripts/runtime/install.sh --hub-host <host> [options]
+#   Cells run on Linux hosts under gVisor (scripts/runtime/cell-host.sh).
 #   --release <r>     the product release whose Runtime images to pin
 #                     (default: IMAGE_TAG of .env; `unreleased` for local builds)
 #   --check           resolve and validate only; start nothing
@@ -35,10 +33,9 @@ set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
-PROFILE='' RELEASE="${KODUS_RUNTIME_RELEASE:-}" CHECK_ONLY=0 MQ_READY=0 GEN_ARGS=()
+PROFILE=docker-gvisor RELEASE="${KODUS_RUNTIME_RELEASE:-}" CHECK_ONLY=0 MQ_READY=0 GEN_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --cell-profile) PROFILE=${2:?}; shift 2 ;;
         --release) RELEASE=${2:?}; shift 2 ;;
         --check) CHECK_ONLY=1; shift ;;
         --external-rabbitmq-ready) MQ_READY=1; shift ;;
@@ -58,12 +55,7 @@ rt_license_require
 # The last install's choices: compose.env, or the one uninstall.sh parked.
 PREVIOUS="$RT_STATE/compose.env"
 [ -f "$PREVIOUS" ] || PREVIOUS="$RT_STATE/compose.env.uninstalled"
-[ -n "$PROFILE" ] || PROFILE=$(rt_env_get "$PREVIOUS" KODUS_RUNTIME_CELL_PROFILE)
-case "$PROFILE" in
-    docker-gvisor | docker-firecracker | kubernetes) ;;
-    '') rt_die "--cell-profile is required: docker-gvisor, docker-firecracker or kubernetes (docs/runtime.md, Profiles)" ;;
-    *) rt_die "unknown cell profile '$PROFILE': docker-gvisor, docker-firecracker or kubernetes" ;;
-esac
+PROFILE=docker-gvisor
 
 [ -n "$RELEASE" ] || RELEASE=$(rt_env_get "$PREVIOUS" KODUS_RUNTIME_RELEASE)
 [ -n "$RELEASE" ] || RELEASE=$(rt_env_get "$ENV_FILE" IMAGE_TAG)
@@ -75,15 +67,7 @@ esac
 CELL_RELEASE=$(rt_cell_release_for "$RELEASE" "${KODUS_RUNTIME_CELL_RELEASE:-}")
 [ -n "$CELL_RELEASE" ] || rt_die "no cell release in runtime/compatibility.tsv speaks the protocol of the hub of $RELEASE"
 BACKENDS=$(rt_cell_backends "$CELL_RELEASE")
-case "$PROFILE" in
-    docker-gvisor)
-        rt_protocol_fits gvisor "$BACKENDS" || rt_die "cell release $CELL_RELEASE has no gvisor backend (it has: $BACKENDS)" ;;
-    docker-firecracker)
-        rt_protocol_fits firecracker "$BACKENDS" ||
-            rt_warn "docker-firecracker: cell release $CELL_RELEASE has no firecracker backend (phase P2). The control plane installs, but cell-host.sh refuses to start a cell of this profile." ;;
-    kubernetes)
-        rt_die "kubernetes: no cell release carries the Kubernetes driver yet. Install with --cell-profile docker-gvisor and run cells on Linux hosts (docs/runtime.md, Cell host)" ;;
-esac
+rt_protocol_fits gvisor "$BACKENDS" || rt_die "cell release $CELL_RELEASE has no gvisor backend (it has: $BACKENDS)"
 
 HUB_IMAGE=$(rt_image "$RELEASE" hub)
 WORKER_IMAGE=$(rt_image "$RELEASE" worker)
@@ -196,18 +180,19 @@ fi
 rt_info "Runtime worker..."
 rt_compose up -d --wait runtime-worker
 
+rt_info "Kody Runtime for every organization (release track alpha)..."
+"$RT_SCRIPTS_DIR/release-track.sh" --all --track alpha >/dev/null ||
+    rt_warn "could not set the release track: scripts/runtime/release-track.sh --all --track alpha"
+
 rt_ok "Kody Runtime control plane is up."
 cat <<EOF
 
-Kody Runtime shows for organizations on the alpha release track. Once the
-owner has signed up:
-  scripts/runtime/release-track.sh                      (lists them)
-  scripts/runtime/release-track.sh --org <id> --track alpha
+An organization that signs up later: scripts/runtime/release-track.sh --all --track alpha
 
 Next, on each cell host (docs/runtime.md, "Cell host"):
-  1. Copy $RT_STATE/cell-host/ to the host (it holds the injector's OpenBao
-     credential: transfer it privately, 0600).
-  2. Create a registration token as the org owner (valid 15 minutes, once):
-       scripts/runtime/cell-token.sh --api-url <https://api host>
-  3. sudo scripts/runtime/cell-host.sh install --profile $PROFILE --bundle <copied dir> --token-file <file>
+  1. Copy $RT_STATE/cell-host/ to the host privately (0600: it holds the
+     injector's OpenBao credential).
+  2. As the org owner: Kody Runtime > Settings > Cells > Create registration
+     token (valid 15 minutes, once).
+  3. sudo scripts/runtime/cell-host.sh install --bundle <copied dir> --token-file <file>
 EOF

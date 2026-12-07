@@ -262,15 +262,10 @@ topologySpreadConstraints: []
 # Secret/ConfigMap references must exist in the release namespace. These lists are
 # appended after chart defaults; avoid names already supplied by the chart or env.
 # Values are rendered literally, without Helm tpl evaluation.
-# extraVolumes / extraVolumeMounts: Volume and VolumeMount lists for a service's
-# pod and container, e.g. the Kody Runtime's OpenBao files (charts/kodus-runtime,
-# Secret <release>-product-files mounted read-only at /runtime/openbao on api).
 services:
   web:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     enabled: true
     image:
       repository: ghcr.io/kodustech/kodus-ai-web
@@ -296,8 +291,6 @@ services:
   api:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     enabled: true
     image:
       repository: ghcr.io/kodustech/kodus-ai-api
@@ -317,8 +310,6 @@ services:
   worker:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     enabled: true
     image:
       repository: ghcr.io/kodustech/kodus-ai-worker
@@ -358,8 +349,6 @@ services:
   worker-analytics:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     enabled: true
     image:
       repository: ghcr.io/kodustech/kodus-ai-worker
@@ -384,8 +373,6 @@ services:
   webhooks:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     enabled: true
     image:
       repository: ghcr.io/kodustech/kodus-ai-webhook
@@ -404,8 +391,6 @@ services:
   mcp-manager:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     enabled: true
     image:
       repository: ghcr.io/kodustech/kodus-mcp-manager

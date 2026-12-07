@@ -46,8 +46,7 @@ The installer does not start any Runtime component without such a key:
 | `scripts/runtime/install.sh` (and `--check`) | Refuses before generating or starting anything, and says why: no key, a key on another plan (with its plan), an expired key (with the date), or a key it cannot read |
 | `scripts/runtime/upgrade.sh` | Refuses before stopping anything |
 | `scripts/runtime/compose.sh up`, `start`, `restart`, `create` | Refuse; other commands (`ps`, `logs`, `config`, `down`) work |
-| `charts/kodus-runtime` | The render fails (`templates/license.yaml`): nothing is installed |
-| Cell hosts | A cell registers only with a token the API mints, and the API mints none for an unlicensed organization (`cell-token.sh` says so on its 404) |
+| Cell hosts | A cell registers only with a token the API mints, and the API mints none for an unlicensed organization (the Cells page says so) |
 
 It reads `KODUS_LICENSE_KEY` of `.env` and, with the bundled Postgres, the keys stored in the app (one per
 organization; any one on Teams or Enterprise is enough). It decodes the key's payload and does not verify its signature: the API
@@ -55,10 +54,8 @@ does, and the API is the real gate (an organization whose plan does not run it g
 Runtime route and cannot create a cell registration token). The key is never printed; the messages name where it was
 found, its plan and its expiry.
 
-`--skip-license-check` (`install.sh`, `upgrade.sh`; `KODUS_RUNTIME_SKIP_LICENSE_CHECK=1` for `compose.sh`) and
-`license.skipCheck=true` (the chart) go on without the check, for a key the installer cannot read: stored in the app
-with an external Postgres, or a chart rendered without cluster access (`helm template`, a GitOps controller) from
-`license.existingSecret`. The API still refuses the Runtime to an organization whose plan does not run it.
+`--skip-license-check` (`install.sh`, `upgrade.sh`; `KODUS_RUNTIME_SKIP_LICENSE_CHECK=1` for `compose.sh`) goes on
+without the check, for a key the installer cannot read: stored in the app with an external Postgres. The API still refuses the Runtime to an organization whose plan does not run it.
 
 `scripts/doctor.sh` (and `doctor-k8s.sh`, for the API's `KODUS_LICENSE_KEY`) reports whether a key runs
 Kody Runtime and until when; a Runtime installed without one is a `?` line.
@@ -95,12 +92,12 @@ docker buildx bake runtime-builder --set runtime-builder.platform=linux/amd64 \
 
 # in kodus-installer, control plane
 export KODUS_RUNTIME_HUB_IMAGE=kodus-runtime-hub:local KODUS_RUNTIME_WORKER_IMAGE=kodus-runtime-worker:local
-sudo -E scripts/runtime/install.sh --release unreleased --cell-profile docker-gvisor --hub-host <host>
+sudo -E scripts/runtime/install.sh --release unreleased --hub-host <host>
 
 # on the cell host (the images must be in that host's Docker)
 export KODUS_RUNTIME_CELL_IMAGE=kodus-runtime-cell:local KODUS_RUNTIME_SANDBOX_IMAGE=kodus-runtime-sandbox:local \
        KODUS_RUNTIME_BUILDER_IMAGE=<your registry>/kodus-runtime-builder@sha256:<digest>
-sudo -E scripts/runtime/cell-host.sh install --profile docker-gvisor --bundle ./cell-host --release unreleased --token-file token
+sudo -E scripts/runtime/cell-host.sh install --bundle ./cell-host --release unreleased --token-file token
 ```
 
 The product images must also carry the Runtime (its API routes and migrations): until a product release does, build
@@ -113,19 +110,11 @@ push the reproducible build to a registry of your own under that digest or pass 
 apps/runtime-cell/builder-image` loads it on the cell host (bake's `--load` fails there: its `rewrite-timestamp` output
 conflicts with `unpack`).
 
-## Profiles
+## What this guide covers
 
-Chosen at install time (`--cell-profile`, `--profile`); `cell-host.sh check` runs the profile's checks before a cell
-starts and names every requirement that is missing.
-
-| Profile | Install | Host needs | Extra artifacts |
-|---|---|---|---|
-| `docker-gvisor` | `cell-host.sh install` | Linux, rootful Docker with `runsc` registered (installed for you), systemd | Builder image |
-| `docker-firecracker` | checks only | `/dev/kvm`, cgroup v2, XFS with reflink or an LVM thin pool | microVM kit; the `firecracker` backend (phase P2: the cell refuses it today) |
-| `kubernetes` | `helm install charts/kodus-runtime` | A gVisor or Kata RuntimeClass, a CNI that enforces NetworkPolicy | Code sandboxes only; see [Kubernetes](#kubernetes) |
-| any, air-gapped | `bundle-export.sh` / `bundle-import.sh` | A registry you run | One OCI layout with every image, same digests |
-
-OpenBao ships in every profile.
+One path: Kodus in Docker Compose, the Runtime's control plane next to it, and cells on Linux hosts with rootful
+Docker and gVisor (`runsc`, installed for you), as systemd units. Kubernetes and air-gapped installs are not part of
+it yet.
 
 ## Host requirements
 
@@ -155,13 +144,6 @@ OpenBao ships in every profile.
 `-gvisor-container-disk` (a cap on each machine's writable layer) needs overlay2 on XFS with `pquota`, btrfs or zfs;
 it is off by default.
 
-### Cell host, `docker-firecracker`
-
-Everything above except gVisor, plus `/dev/kvm` readable and writable by root (bare metal, or an instance type with
-nested virtualization), cgroup v2, kernel 5.10 or later, and XFS with `reflink=1` under the work directory or an LVM
-thin pool (`--thin-pool vg/pool`). The check also fails until a cell release ships the `firecracker` backend and its
-microVM kit.
-
 ## Install
 
 ### 1. Control plane
@@ -170,7 +152,7 @@ On the Kodus host, from this repository, after `scripts/install.sh` brought Kodu
 key is installed ([License](#license)):
 
 ```bash
-sudo scripts/runtime/install.sh --cell-profile docker-gvisor --hub-host runtime.example.com \
+sudo scripts/runtime/install.sh --hub-host runtime.example.com \
     --openbao-host 10.0.0.5 --evidence-url https://runtime-evidence.example.com
 ```
 
@@ -197,38 +179,17 @@ grants once the tables exist, and starts the runtime-worker.
 From then on `scripts/install.sh` keeps the Runtime env on the API and the worker, and
 `scripts/runtime/compose.sh` is `docker compose` over both files (`compose.sh ps`, `compose.sh logs -f runtime-hub`).
 
-### 2. Release Kody Runtime to your organization
+### 2. Organizations and the registration token
 
-Kody Runtime shows only for organizations on the `alpha` release track, in cloud and self-hosted alike. A new
-organization starts on `stable`, and a self-hosted install has no screen for the track, so once the owner has signed
-up:
+`install.sh` releases Kody Runtime to every organization that exists (release track `alpha`). One that signs up
+later: `scripts/runtime/release-track.sh --all --track alpha` (it lists them without flags; it runs as the
+product's Postgres admin through `runtime-init` and prints no credential).
 
-```bash
-scripts/runtime/release-track.sh                                   # id, track and name of each organization
-sudo -E scripts/runtime/release-track.sh --org <organization id> --track alpha   # or --all
-```
+As the org owner, in Kodus: **Kody Runtime → Settings → Cells → Create registration token**. Single use, valid 15
+minutes, shown once; the commands next to it never contain it (you paste it into a hidden prompt). The same page
+revokes a pending token, and a registered cell is revoked from the Environments page.
 
-It runs as the product's Postgres admin through `runtime-init` (bundled or external Postgres) and prints no
-credential. The owner sees **Kody Runtime** in the sidebar on the next page load; before it, `/runtime/...` answers
-404.
-
-### 3. A registration token
-
-Single use, valid 15 minutes, bound to your organization and to where the cell runs (`self_hosted`, the default on a
-self-hosted install). As the org owner, in Kodus: **Kody Runtime → Settings → Cells → Create registration token**. The
-token is shown once, next to the commands for the cell host; the commands never contain it (you paste it into a hidden
-prompt). The same page lists the tokens of the last 24 hours with their state and revokes a pending one: no cell can
-register with it afterwards, and a cell that already did is revoked as a cell (Environments page).
-
-From a script instead, as the org owner:
-
-```bash
-scripts/runtime/cell-token.sh --api-url https://api.example.com --email owner@example.com --out token
-```
-
-(or `KODUS_ACCESS_TOKEN=<owner access token>` instead of `--email`).
-
-### 4. Cell host
+### 3. Cell host
 
 Copy `runtime/state/cell-host/` from the Kodus host to the cell host privately: it holds the injector's OpenBao
 credential (no CA key). Clone this repository there too, then:
@@ -239,8 +200,7 @@ read -rs KODUS_CELL_REGISTRATION_TOKEN && export KODUS_CELL_REGISTRATION_TOKEN  
 sudo -E scripts/runtime/cell-host.sh install --bundle ./cell-host           # or --token-file token
 ```
 
-No flag needs a value written by hand. `--profile` defaults to `auto`: `docker-gvisor`, the only profile with an
-installer (on a host with a usable `/dev/kvm` it says so: microVM cells take code sandboxes only today). The cell
+No flag needs a value written by hand. The cell
 registers with the token's topology, and takes its claim ceiling from the host: a claim may ask up to the memory the
 cell may commit (MemTotal less 1 GB) and the host's CPUs; a claim that asks nothing gets 4 GB and 2 CPUs.
 
@@ -311,22 +271,15 @@ It waits for the claims in flight to end, stops the runtime-worker, backs up, th
 cell release of the same row of `runtime/compatibility.tsv`:
 
 ```bash
-sudo scripts/runtime/cell-host.sh upgrade --release <cell release> --from <the release's signed files>
+sudo scripts/runtime/cell-host.sh upgrade --release <cell release>
 ```
 
-With `--from` (the release directory the release workflow publishes: `SHA256SUMS`, `SHA256SUMS.sig`, `RELEASE-INDEX`
-and its signature, `<command>-linux-<arch>`), the running cell installs it with `cell update`: the signature and the
-release index verify offline, the release's protocol is one the hub last accepted, and the new release's own
-`cell preflight` passes with `/etc/kodus/cell/cell.yaml` before `current` moves. Then the new release has
-`--rollback-window` (default `10m`) to complete one accepted hello with the hub. If it does not (it crashes at start,
-or the hub refuses it), `kodus-cell-update-watch.timer` puts the release before back by itself, with its images and
-units, restarts the cell and logs one line naming both releases and why (`journalctl -u kodus-cell-update-watch`).
-`cell update` then refuses that release until `-retry-rolled-back`. Without `--from` (`--cell-image`, `--cell-bin-dir`,
-or the image of `images.lock`) the binaries are copied without a signature check and without the automatic rollback.
+The cell release's images are pinned by digest in `runtime/images.lock`; `--cell-image` or `--cell-bin-dir` point at a
+local build instead.
 
 The hub always goes first: a newer cell's hello carries fields an older hub refuses. `cell-host.sh rollback` puts the
 previous cell release back by hand (with the images and the units it ran with; a release installed before the units
-were kept leaves the current ones, which pass flags it does not know) and turns the automatic watch off;
+were kept leaves the current ones, which pass flags it does not know);
 `install.sh --release <previous>` rolls the control plane back (the Runtime's migrations only add tables).
 
 ## Backup and restore
@@ -355,115 +308,6 @@ Restore after the product database: `scripts/runtime/restore.sh --from /backups/
 - Cell host: `sudo scripts/runtime/cell-host.sh uninstall --purge` (units, containers and networks of the cell, `kodus-cell-enforcers` included,
   `/etc/kodus/cell`, `/opt/kodus-cell`, `/var/lib/kodus-cell`; `--remove-runsc` also unregisters gVisor and removes `runsc`, its shim and `gvisor-bin/`). Then revoke
   the cell in Kodus: `POST /runtime/cells/<cell id>/revoke` as the org owner.
-
-## Offline bundle
-
-On a connected machine:
-
-```bash
-scripts/runtime/bundle-export.sh --release <product release> --out kodus-runtime-bundle
-```
-
-One OCI layout (`oci/`) with every image of the release and its cell release, each copied with all its platforms and
-its digest checked; `files/gvisor/` with the gVisor archives; `runtime/` with the tables; `SHA256SUMS`. skopeo
-(Apache-2.0) runs as a container. Inside the closed network:
-
-```bash
-REGISTRY_AUTH_FILE=auth.json scripts/runtime/bundle-import.sh --bundle kodus-runtime-bundle --registry registry.internal/kodus
-export KODUS_RUNTIME_REGISTRY=registry.internal/kodus     # on the control plane and every cell host
-sudo -E scripts/runtime/cell-host.sh install ... --gvisor-archive kodus-runtime-bundle/files/gvisor/<release>/$(uname -m)/gvisor.tar.bz2 --upstream-dns <your resolver>
-```
-
-Each image lands at `<registry>/<its source repository>` with the same digest; the import verifies every one. The
-Runtime images must be published first; the bundle refuses an unpublished one.
-
-### A cell host with no network and no registry
-
-A cell host can instead install and upgrade from the cell release's signed bundle (kodus-ai `release-sign bundle`;
-format in kodus-ai `docs/runtime/self-hosted.md`, "Air-gapped host"): the signed release, every image the host runs
-as an OCI archive by digest, and the gVisor archive, each listed with its sha256 in `BUNDLE`, signed with the release
-key.
-
-```bash
-sudo scripts/runtime/cell-host.sh install --bundle runtime/state/cell-host --release-bundle kodus-cell-v1.4.0.tar --token-file token --upstream-dns <your resolver>
-sudo scripts/runtime/cell-host.sh upgrade --release-bundle kodus-cell-v1.5.0.tar
-```
-
-Before anything is loaded, `BUNDLE.sig` is verified with `runtime/cell/cell-release.pub` (OpenSSL 3) and every
-artifact hashed; the bundle's release index must be current, admit the release, not revoke its key and be no older
-than the one the host accepted. Images are `docker load`ed and must resolve by digest, which needs Docker's containerd
-image store (`daemon.json`: `"features": {"containerd-snapshotter": true}`); `--registry-mirror <host:port>` also
-pushes them to the registry this host pulls through, digest compared. The upgrade then runs `cell update -from` on the
-bundle's release, with its preflight and automatic rollback. Tests: `scripts/runtime/test-cell-host-bundle.sh`.
-
-## Kubernetes
-
-`charts/kodus-runtime` installs the control plane on a cluster you run (design and trade-offs: kodus-ai
-`docs/runtime/kubernetes.md`). **Cells run on Linux hosts** (`docker-gvisor`, [Cell host](#4-cell-host)) that register
-with it: no cell release carries the Kubernetes driver today, so `cell.enabled` is `false` by default and the cell
-templates below apply only once one does.
-
-What the cluster needs:
-
-| Requirement | Why | Checked |
-|---|---|---|
-| Kubernetes 1.30 or later | ValidatingAdmissionPolicy (GA 1.30), native sidecars | `kubeVersion` in the chart |
-| An isolated RuntimeClass: gVisor (`runsc` and `containerd-shim-runsc-v1` registered with containerd, with `gvisor-bin/` next to `runsc`) or Kata | Every claim pod runs on it | `helm install` fails naming the class; the cell's preflight runs a probe pod on it and checks the kernel is gVisor's |
-| A CNI that enforces NetworkPolicy egress to every address, not only to pods (Calico, Cilium, the EKS agent; kind's default kindnet does not: a default-deny pod still reaches the internet and the API server) | Claim pods reach only the cell's proxy and resolver | The preflight's probe pod must fail to reach the API server |
-| A default StorageClass (or `cell.persistence.storageClass`) | The cell's identity and local PKI, the evidence store | |
-| Cluster admin for the install | Two namespaces, a ValidatingAdmissionPolicy, optionally the RuntimeClass | |
-
-Managed classes: GKE Sandbox makes `gvisor` itself; kata-deploy makes `kata-*` classes (set
-`cell.runtimeClass.name` and `cell.runtimeClass.kernelMustContain: ""`). `runtime/kubernetes/runtimeclass-*.yaml`, or
-`cell.runtimeClass.create: true`, make one where the nodes have the handler and the cluster has no class.
-
-What it installs:
-
-- **Control plane** (release namespace): hub, runtime-worker, OpenBao (upstream image, Postgres storage, static
-  unseal, self-init, `disable_mlock` because `IPC_LOCK` is not allowed under Pod Security restricted), the Postgres
-  roles Job (`runtime/sql`), the grants Job, the RabbitMQ user Job (management API). Passwords, keys and the P-256
-  PKI are generated once and kept across upgrades; `<release>-state` and `<release>-pki` stay after `helm uninstall`
-  unless `controlPlane.purgeDataOnUninstall` also drops the Runtime's databases.
-- **Cell** (`cell.namespace`, claim pods in `cell.sandboxNamespace`): both namespaces enforce Pod Security
-  `restricted`. The cell pod is a cell host: `cell register -if-unregistered` (the token Secret, spent once),
-  `cell local-pki`, then the egress proxy and resolver and the injector as native sidecars with their control ports
-  on the pod's loopback, then the agent, the only container with a service account token. Its Role: `pods` and
-  `pods/exec` in the sandbox namespace, nothing cluster-wide. The sandbox namespace has default-deny
-  NetworkPolicies (claims reach the cell's 53, 80 and 443 only), a ResourceQuota (the cell's aggregate size), a
-  LimitRange, and a ValidatingAdmissionPolicy (the RuntimeClass, no token, no ephemeral container). A reaper
-  CronJob with its own Role deletes this cell's pods past their ceiling.
-- **Product**: `charts/kodus` reads the Secret `<release>-product` with `services.api.extraEnvFrom` and
-  `services.worker.extraEnvFrom`, and mounts `<release>-product-files` at `/runtime/openbao` with
-  `services.api.extraVolumes` / `extraVolumeMounts`.
-
-```bash
-kubectl -n kodus create secret generic kodus-license --from-file=KODUS_LICENSE_KEY=license.key   # or the Secret the API reads it from
-helm install kodus-runtime charts/kodus-runtime -n kodus --set license.existingSecret=kodus-license \
-  --set images.hub=<registry>/kodus-runtime-hub@sha256:<digest> --set images.worker=<...> \
-  --set images.cell=<...> --set images.sandbox=<...> \
-  --set postgres.host=kodus-postgres --set postgres.admin.existingSecret=<secret with username/password> \
-  --set rabbitmq.host=kodus-rabbitmq --set rabbitmq.admin.existingSecret=<secret> \
-  --set controlPlane.releaseVersion=<release> --set cell.registration.token=<kcr_ token>
-kubectl -n kodus-runtime-cell logs deploy/kodus-runtime-cell -c cell | grep -E 'k8s.preflight|cell.start'
-```
-
-The chart renders only with a Teams or Enterprise license key ([License](#license)): `license.key`, or
-`license.existingSecret` (key `license.secretKey`, default `KODUS_LICENSE_KEY`), read with `lookup` at install and
-upgrade.
-
-Kody Runtime shows only for organizations on the `alpha` release track: once the owner has signed up,
-`helm upgrade ... --set 'controlPlane.alphaOrganizations={<organization id>}'` (or `{all}`) runs a Job that puts them
-there (the Compose path is `scripts/runtime/release-track.sh`).
-
-Scheduling follows `charts/kodus`: top-level `nodeSelector`, `tolerations`, `affinity` and
-`topologySpreadConstraints` reach every pod of the chart, and `controlPlane.{hub,worker,openbao,jobs}` and `cell`
-take the same keys to replace them per workload. The reaper follows the cell's `nodeSelector` and `tolerations` (it
-runs on the cell's node); code sandboxes are placed by the RuntimeClass (`cell.runtimeClass`).
-
-Images are by digest only; none is published yet ([Status](#status-images-that-do-not-exist-yet)).
-`scripts/runtime/test-chart.sh` runs the static checks; `scripts/runtime/test-kubernetes.sh --kodus-ai <checkout>`
-installs on a throwaway kind cluster with gVisor and proves registration, the preflight, a sandbox claim under
-`runsc`, the egress allow-list and that `helm uninstall` leaves nothing.
 
 ## Network and permissions reference
 
@@ -504,8 +348,7 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 |---|---|---|
 | `install.sh`: `not licensed for Kody Runtime` | No license key of this install is on Teams or Enterprise, or it expired; the lines above name each key found | A Teams or Enterprise key in `KODUS_LICENSE_KEY` of `.env` or Settings > License ([License](#license)) |
 | `install.sh` refuses, but the key is in Settings > License and Postgres is external | The installer reads stored keys from the bundled Postgres only | The same key in `KODUS_LICENSE_KEY` of `.env`, or `--skip-license-check` |
-| `helm install`: `Kody Runtime runs on the Teams and Enterprise plans: the license key in ...` | `license.key` or `license.existingSecret` missing, on another plan, or expired | Pass a Teams or Enterprise key; under `helm template` or GitOps, `license.key` or `license.skipCheck=true` |
-| `cell-token.sh`: `the API answered 404` | The organization's plan is not Teams or Enterprise, or it is not on the `alpha` track | Install the key; `release-track.sh --org <id> --track alpha` |
+| The Cells page refuses a token (404) | The organization's plan is not Teams or Enterprise, or it is not on the `alpha` track | Install the key; `release-track.sh --all --track alpha` |
 | `install.sh`: the 'hub' image … is not published | No Runtime release yet | [Local builds](#pointing-at-local-builds-meanwhile) |
 | `install.sh`: pin the product release | `IMAGE_TAG=latest` | Set a release listed in `runtime/compatibility.tsv` |
 | `runtime-hub` restarting: `refused in the production image` | A dev switch reached the production image | Remove it; the hub takes no `RUNTIME_DEV_*` or plaintext mode |

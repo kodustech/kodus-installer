@@ -1,9 +1,8 @@
 name: Kody Runtime CI
 
-# The Runtime's installer scripts and its chart (docs/runtime.md). Everything
-# here runs without root, a cluster or a published image: the heavy end-to-end
-# scripts (test-cell-host.sh, test-local-install.sh, test-kubernetes.sh,
-# test-openbao.sh) stay manual.
+# The Runtime's installer scripts (docs/runtime.md). Everything
+# here runs without root or a published image: the end-to-end scripts
+# (test-cell-host.sh, test-local-install.sh, test-openbao.sh) stay manual.
 on:
   pull_request:
     paths:
@@ -11,7 +10,6 @@ on:
       - 'scripts/license-lib.sh'
       - 'scripts/install.sh'
       - 'runtime/**'
-      - 'charts/kodus-runtime/**'
       - 'docker-compose.runtime.yml'
       - 'docker-compose.yml'
       - '.env.example'
@@ -21,7 +19,6 @@ on:
     paths:
       - 'scripts/runtime/**'
       - 'runtime/**'
-      - 'charts/kodus-runtime/**'
       - 'docker-compose.runtime.yml'
 
 permissions:
@@ -39,45 +36,3 @@ jobs:
       # docker compose config only: nothing is pulled or started.
       - name: Compose layer, license gate, install and upgrade refusals
         run: ./scripts/runtime/test-runtime-compose.sh
-
-      - name: Cell host upgrade and rollback units
-        run: ./scripts/runtime/test-cell-host-update.sh
-
-      - name: Cell host offline bundle (signature, index, revocation)
-        run: ./scripts/runtime/test-cell-host-bundle.sh
-
-  chart:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
-        with:
-          version: v4.2.3
-
-      - name: helm-unittest
-        run: |
-          helm plugin install https://github.com/helm-unittest/helm-unittest \
-            --version v1.1.2 --verify=false
-
-      # The release's own CHECKSUMS before the binary runs (as helm-ci.yml).
-      - name: Install kubeconform
-        env:
-          KUBECONFORM_VERSION: v0.8.0
-          KUBECONFORM_ASSET: kubeconform-linux-amd64.tar.gz
-        run: |
-          BASE="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
-          curl -sSLo "/tmp/${KUBECONFORM_ASSET}" "${BASE}/${KUBECONFORM_ASSET}"
-          curl -sSLo /tmp/CHECKSUMS "${BASE}/CHECKSUMS"
-          ( cd /tmp && grep " ${KUBECONFORM_ASSET}\$" CHECKSUMS | sha256sum -c - )
-          tar -xzf "/tmp/${KUBECONFORM_ASSET}" -C /tmp kubeconform
-          sudo mv /tmp/kubeconform /usr/local/bin/
-
-      - name: Build charts/kodus dependencies
-        run: helm dependency build charts/kodus
-
-      # lint, unittest of both charts, kubeconform, cross-object render checks,
-      # and the chart's files/ equal to runtime/.
-      - name: charts/kodus-runtime
-        run: ./scripts/runtime/test-chart.sh

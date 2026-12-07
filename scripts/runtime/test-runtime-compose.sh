@@ -67,15 +67,14 @@ base=(docker compose --env-file .env -f docker-compose.yml)
 t "product alone: config -q" "${base[@]}" config -q
 t "product, analytics profile: config -q" "${base[@]}" --profile analytics config -q
 
-t "install.sh refuses the kubernetes profile (no cell release has the driver)" fails_with "no cell release carries the Kubernetes driver" \
-    ./scripts/runtime/install.sh --check --cell-profile kubernetes --release unreleased
-for p in docker-gvisor docker-firecracker; do
-    t "install.sh --check --cell-profile $p" ./scripts/runtime/install.sh --check --cell-profile "$p" --release unreleased \
+p=docker-gvisor
+{
+    t "install.sh --check --cell-profile $p" ./scripts/runtime/install.sh --check --release unreleased \
         --hub-host runtime.example.internal --openbao-host 10.20.30.40 --evidence-url https://runtime-evidence.example.internal
     t "runtime ($p): config -q" ./scripts/runtime/compose.sh config -q
     t "runtime ($p) + analytics: config -q" ./scripts/runtime/compose.sh --profile analytics config -q
     t "runtime ($p): compose.env names the profile" grep -qx "KODUS_RUNTIME_CELL_PROFILE=$p" runtime/state/compose.env
-done
+}
 
 ./scripts/runtime/compose.sh config --format json >"$TMP/config.json"
 j() { jq -e "$1" "$TMP/config.json" >/dev/null; }
@@ -127,18 +126,16 @@ t "cell-host bundle holds no CA key" sh -c '! grep -rl "PRIVATE KEY" runtime/sta
 
 unset KODUS_RUNTIME_HUB_IMAGE
 t "install.sh refuses an unpublished hub image" fails_with "the 'hub' image of release 'unreleased' is not published" \
-    ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased
+    ./scripts/runtime/install.sh --check --release unreleased
 KODUS_RUNTIME_HUB_IMAGE=$(d hub)
 t "install.sh refuses a floating release" fails_with "pin the product release" \
-    env -u KODUS_RUNTIME_RELEASE ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release latest
-t "install.sh refuses an unknown profile" fails_with "unknown cell profile 'docker-kata'" \
-    ./scripts/runtime/install.sh --check --cell-profile docker-kata --release unreleased
+    env -u KODUS_RUNTIME_RELEASE ./scripts/runtime/install.sh --check --release latest
 t "install.sh refuses a release with no row" fails_with "is not in compatibility.tsv" \
-    ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release 2.2.10
+    ./scripts/runtime/install.sh --check --release 2.2.10
 
 # Licensing: every refusal happens before generate.sh writes anything.
 export KODUS_RUNTIME_HUB_IMAGE
-lic() { ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased --hub-host runtime.example.internal --evidence-url https://runtime-evidence.example.internal "$@"; }
+lic() { ./scripts/runtime/install.sh --check --release unreleased --hub-host runtime.example.internal --evidence-url https://runtime-evidence.example.internal "$@"; }
 mv runtime/state "$TMP/state.licensed"
 set_key ""
 t "install.sh refuses without a license key" fails_with "No license key: KODUS_LICENSE_KEY is not set" lic
@@ -150,14 +147,14 @@ t "install.sh refuses an expired key" fails_with "expired on 2000-01-01" lic
 set_key "not.a-license"
 t "install.sh refuses a malformed key" fails_with "cannot be read" lic
 t "the refusal names what to do" fails_with "Get a Teams or Enterprise license key" lic
-t "the refusal never prints the key" sh -c '! ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1 | grep -qF "not.a-license"'
+t "the refusal never prints the key" sh -c '! ./scripts/runtime/install.sh --check --release unreleased 2>&1 | grep -qF "not.a-license"'
 t "install.sh --skip-license-check goes on" lic --skip-license-check
 rm -rf runtime/state && mv "$TMP/state.licensed" runtime/state
 t "compose.sh up refuses without a Teams or Enterprise key" fails_with "not licensed for Kody Runtime" ./scripts/runtime/compose.sh up -d --no-start
 t "compose.sh config is not gated" ./scripts/runtime/compose.sh config -q
 t "upgrade.sh refuses before stopping anything" fails_with "not licensed for Kody Runtime" ./scripts/runtime/upgrade.sh --release unreleased --no-backup
 set_key "$KEY_RUNTIME"
-t "a granting key: install.sh names it, never prints it" sh -c 'out=$(./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1) && printf "%s" "$out" | grep -q "License: KODUS_LICENSE_KEY in .env runs Kody Runtime (plan enterprise, expires 2100-01-01)" && ! printf "%s" "$out" | grep -qF "$1"' _ "$KEY_RUNTIME"
+t "a granting key: install.sh names it, never prints it" sh -c 'out=$(./scripts/runtime/install.sh --check --release unreleased 2>&1) && printf "%s" "$out" | grep -q "License: KODUS_LICENSE_KEY in .env runs Kody Runtime (plan enterprise, expires 2100-01-01)" && ! printf "%s" "$out" | grep -qF "$1"' _ "$KEY_RUNTIME"
 
 # Uninstall parks compose.env (scripts/install.sh re-applies the Runtime env
 # while it exists); the next install takes its profile and release from it.
