@@ -75,7 +75,8 @@ No product release carries the Runtime yet and no cell release has run, so **no 
 | `microvm-kit` | Firecracker, jailer, guest kernel, rootfs | not decided | Not built (phase P2) |
 
 The third-party images are upstream, unmodified and pinned by digest: OpenBao 2.7.2, `registry:3`, Alpine 3.20 (the
-holder and the egress/injector containers) and BusyBox 1.36.
+holder and the egress/injector containers), BusyBox 1.36 and `pgvector/pgvector:pg16` (the one-shot `runtime-init`,
+which gets only the product's Postgres admin variables of `.env`, not the whole file).
 
 ### Pointing at local builds meanwhile
 

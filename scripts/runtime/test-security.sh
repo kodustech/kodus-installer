@@ -182,5 +182,21 @@ t "  ... --evidence-insecure-http exposes it, with a warning" sh -c '
     printf "%s" "$out" | grep -F "Warning: the evidence server" >/dev/null &&
     grep -qx RUNTIME_EVIDENCE_BIND=0.0.0.0 "$1/ev4/settings.env" && grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420 "$1/ev4/settings.env"' _ "$TMP"
 
+# --- runtime-init: a pinned image, and only the Postgres admin of .env ----------
+install_check --hub-host runtime.example.internal --evidence-url https://runtime-evidence.example.internal >/dev/null 2>&1
+./scripts/runtime/compose.sh config --format json >"$TMP/config.json" 2>/dev/null
+t "threat: runtime-init runs a moving tag (pgvector:pg16) with the admin password" sh -c '
+    lock=$(awk -F "\t" "\$1 == \"any\" && \$2 == \"psql\" && \$4 == \"published\" { print \$3 }" runtime/images.lock)
+    case "$lock" in *@sha256:????????????????????????????????????????????????????????????????) ;; *) echo "no psql pin in images.lock: $lock"; exit 1 ;; esac
+    jq -e --arg l "$lock" ".services[\"runtime-init\"].image == \$l" "$1/config.json" >/dev/null &&
+    grep -F "\${KODUS_RUNTIME_PSQL_IMAGE:-$lock}" docker-compose.runtime.yml >/dev/null' _ "$TMP"
+t "threat: a KODUS_RUNTIME_PSQL_IMAGE in the caller's env swaps the image that gets the admin password" sh -c '
+    KODUS_RUNTIME_PSQL_IMAGE=evil.invalid/psql:latest ./scripts/runtime/compose.sh config --format json 2>/dev/null |
+        jq -e ".services[\"runtime-init\"].image | test(\"@sha256:\")" >/dev/null'
+t "threat: runtime-init gets every secret of .env (env_file: .env)" sh -c '
+    ! awk "/^  runtime-init:/ { on = 1; next } /^  [a-z]/ { on = 0 } on" docker-compose.runtime.yml | grep -E "^ *- *\.env *$|^ *- *path: *\.env" &&
+    jq -e "[.services[\"runtime-init\"].environment | keys[] | select(test(\"^(API_PG_DB_(HOST|PORT|USERNAME|PASSWORD|DATABASE)|RUNTIME_INIT_[A-Z_]+|RUNTIME_(PG|READER_PG|SECRETS_READER_PG|OPENBAO_PG)_PASSWORD)$\") | not)] == []" "$1/config.json" >/dev/null &&
+    jq -e ".services[\"runtime-init\"].environment | has(\"API_PG_DB_PASSWORD\") and has(\"API_PG_DB_HOST\")" "$1/config.json" >/dev/null' _ "$TMP"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

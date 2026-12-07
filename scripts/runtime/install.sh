@@ -72,6 +72,7 @@ rt_protocol_fits gvisor "$BACKENDS" || rt_die "cell release $CELL_RELEASE has no
 HUB_IMAGE=$(rt_image "$RELEASE" hub)
 WORKER_IMAGE=$(rt_image "$RELEASE" worker)
 OPENBAO_IMAGE=$(rt_image "$RELEASE" openbao)
+PSQL_IMAGE=$(rt_image "$RELEASE" psql)
 case "$WORKER_IMAGE" in
     *@sha256:*) d=${WORKER_IMAGE##*@sha256:}; RELEASE_VERSION="$RELEASE-${d:0:12}" ;;
     *)
@@ -98,6 +99,7 @@ umask 077
     echo "KODUS_RUNTIME_HUB_IMAGE=$HUB_IMAGE"
     echo "KODUS_RUNTIME_WORKER_IMAGE=$WORKER_IMAGE"
     echo "KODUS_RUNTIME_OPENBAO_IMAGE=$OPENBAO_IMAGE"
+    echo "KODUS_RUNTIME_PSQL_IMAGE=$PSQL_IMAGE"
 } | rt_write "$RT_STATE/compose.env"
 rm -f "$RT_STATE/compose.env.uninstalled"
 # The cell release that fits this hub, for cell-host.sh --bundle (once).

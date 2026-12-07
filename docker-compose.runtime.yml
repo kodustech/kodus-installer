@@ -43,16 +43,23 @@ services:
       - path: ${KODUS_RUNTIME_STATE:-./runtime/state}/product-worker.env
 
   runtime-init:
-    # psql only; the same image the bundled Postgres runs.
-    image: ${KODUS_RUNTIME_PSQL_IMAGE:-docker.io/pgvector/pgvector:pg16}
+    # psql only; the bundled Postgres's image, by digest (runtime/images.lock
+    # `psql`; compose.env names it, this default is the same pin).
+    image: ${KODUS_RUNTIME_PSQL_IMAGE:-docker.io/pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f}
     container_name: kodus-runtime-init
     profiles:
       - runtime
     restart: "no"
     env_file:
-      - .env
       - path: ${KODUS_RUNTIME_STATE:-./runtime/state}/init.env
+    # Only the product's Postgres admin from .env, never the rest of it.
     environment:
+      - API_PG_DB_HOST=${API_PG_DB_HOST:-}
+      - API_PG_DB_PORT=${API_PG_DB_PORT:-5432}
+      - API_PG_DB_USERNAME=${API_PG_DB_USERNAME:-}
+      - API_PG_DB_PASSWORD=${API_PG_DB_PASSWORD:-}
+      - API_PG_DB_DATABASE=${API_PG_DB_DATABASE:-}
+      - RUNTIME_INIT_PGSSLMODE=${RUNTIME_INIT_PGSSLMODE:-prefer}
       # roles | grants (scripts/runtime/db-init.sh)
       - RUNTIME_INIT_MODE=${RUNTIME_INIT_MODE:-roles}
     entrypoint: ["bash", "/runtime/db-init.sh"]
