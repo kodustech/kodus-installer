@@ -8,7 +8,9 @@
 # reconnect; upgrade them afterwards with cell-host.sh upgrade, staying within
 # one protocol version of the hub (runtime/compatibility.tsv).
 #
-# Usage: scripts/runtime/upgrade.sh --release <r> (--backup-dir <dir> --unseal-key-out <file> | --no-backup) [--wait-claims <minutes>]
+# Usage: scripts/runtime/upgrade.sh --release <r> (--backup-dir <dir> --unseal-key-out <file> | --no-backup) [--wait-claims <minutes>] [--skip-license-check]
+# Refuses before anything stops unless a license key grants kody-runtime
+# (install.sh, --skip-license-check).
 # Rollback: scripts/runtime/install.sh --release <previous>. The Runtime's
 # migrations only add tables, so older code runs on the newer schema.
 set -euo pipefail
@@ -23,7 +25,8 @@ while [ $# -gt 0 ]; do
         --unseal-key-out) KEY_OUT=${2:?}; shift 2 ;;
         --no-backup) NO_BACKUP=1; shift ;;
         --wait-claims) WAIT_MIN=${2:?}; shift 2 ;;
-        -h | --help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --skip-license-check) export KODUS_RUNTIME_SKIP_LICENSE_CHECK=1; shift ;;
+        -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) rt_die "unknown argument $1" ;;
     esac
 done
@@ -32,6 +35,7 @@ done
     rt_die "--backup-dir and --unseal-key-out (or --no-backup) are required"
 OLD=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_RELEASE)
 [ -n "$OLD" ] || rt_die "no Runtime install in $RT_STATE"
+rt_license_require
 # Fails now, before anything stops, when the release has no row or no image.
 rt_cell_release_for "$RELEASE" >/dev/null
 rt_image "$RELEASE" hub >/dev/null

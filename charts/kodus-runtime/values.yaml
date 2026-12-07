@@ -8,6 +8,20 @@
 # Installing the cell needs a cluster admin: it creates two namespaces, a
 # ValidatingAdmissionPolicy and, optionally, the RuntimeClass.
 
+# Kody Runtime is a paid add-on: the chart renders nothing unless the license
+# key lists kody-runtime and has not expired (docs/runtime.md, License). The
+# payload is decoded, not verified: the product API verifies the signature
+# and refuses the Runtime (404, no cell registration token) to an organization
+# whose license does not grant it. The key is the product's KODUS_LICENSE_KEY.
+license:
+  key: ""              # the key itself, or:
+  existingSecret: ""   # a Secret in this namespace that holds it (read with
+  secretKey: KODUS_LICENSE_KEY  # lookup: helm install/upgrade, not helm template)
+  # Render without the check: for a key this chart cannot read (stored in the
+  # app, or a renderer with no cluster access such as helm template or a
+  # GitOps controller). The API still refuses the Runtime to an unlicensed org.
+  skipCheck: false
+
 nameOverride: ""
 fullnameOverride: ""
 

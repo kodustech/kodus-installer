@@ -15,7 +15,9 @@ README, then come back for the cluster deployment.
   installed directly.
 - `kodus-runtime/` — the Kody Runtime: its control plane and cells that run code
   sandboxes on a gVisor or Kata RuntimeClass. Installed apart from `kodus/` (it
-  needs a cluster admin); see [docs/runtime.md](../docs/runtime.md#kubernetes).
+  needs a cluster admin), and only with a license key that grants `kody-runtime`
+  (a paid add-on, [docs/runtime.md](../docs/runtime.md#license)); see
+  [docs/runtime.md](../docs/runtime.md#kubernetes).
 
 ## Requirements
 

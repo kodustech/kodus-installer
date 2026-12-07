@@ -4,6 +4,8 @@
 # POST /runtime/cells/registration-tokens. In the web app the same token is
 # Kody Runtime -> Settings -> Cells -> Connect cell; this script is for a host
 # without a browser. The token goes to stdout or to --out (0600), never to a log.
+# The API mints it only for an organization whose license grants kody-runtime
+# and that is on the alpha release track (404 otherwise).
 #
 # Usage: scripts/runtime/cell-token.sh --api-url <url> [--email <owner email>] [--out <file>]
 #   KODUS_ACCESS_TOKEN  an owner's access token; without it the script signs
@@ -20,7 +22,7 @@ while [ $# -gt 0 ]; do
         --email) EMAIL=${2:?}; shift 2 ;;
         --out) OUT=${2:?}; shift 2 ;;
         --topology) TOPOLOGY=${2:?}; shift 2 ;;
-        -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) rt_die "unknown argument $1" ;;
     esac
 done
@@ -43,9 +45,16 @@ if [ -z "$TOKEN" ]; then
     [ -n "$TOKEN" ] || rt_die "sign-in returned no access token"
 fi
 
-res=$(printf '{"topology":"%s"}' "$TOPOLOGY" | curl -fsS -X POST "$API_URL/runtime/cells/registration-tokens" \
+res=$(printf '{"topology":"%s"}' "$TOPOLOGY" | curl -sS -w '\n%{http_code}' -X POST "$API_URL/runtime/cells/registration-tokens" \
     -H 'content-type: application/json' -H @<(printf 'authorization: Bearer %s\n' "$TOKEN") --data-binary @-) ||
-    rt_die "the API refused the token request (the caller must be the org owner; the Runtime must be installed)"
+    rt_die "could not reach the API at $API_URL"
+code=${res##*$'\n'}
+res=${res%$'\n'*}
+case "$code" in
+    2??) ;;
+    404) rt_die "the API answered 404: Kody Runtime is not open to this organization. It needs a license key that lists kody-runtime (docs/runtime.md, License) and the alpha release track (scripts/runtime/release-track.sh)" ;;
+    *) rt_die "the API refused the token request (HTTP $code: the caller must be the org owner; the Runtime must be installed)" ;;
+esac
 cell_token=$(printf '%s' "$res" | json_field token)
 case "$cell_token" in kcr_*) ;; *) rt_die "the API answered without a registration token" ;; esac
 if [ -n "$OUT" ]; then

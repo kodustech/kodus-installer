@@ -9,7 +9,10 @@
 #      .env, the hub its mTLS files, the worker its client certificate only;
 #   3. no generated secret appears in a tracked file;
 #   4. install.sh refuses an unpublished image, a floating release and an
-#      unknown profile, each with its reason.
+#      unknown profile, each with its reason;
+#   5. install.sh, upgrade.sh and compose.sh up refuse without a license key
+#      that grants kody-runtime (synthetic unsigned keys built here), before
+#      anything is generated, and --skip-license-check goes on.
 # Usage: scripts/runtime/test-runtime-compose.sh
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -18,7 +21,15 @@ trap 'rm -rf "$TMP"' EXIT
 (cd "$SRC" && git ls-files -co --exclude-standard -z | grep -zv '^runtime/state/' | xargs -0 tar -cf - --) | tar -C "$TMP" -xf -
 cd "$TMP"
 cp .env.example .env
-sed -i.bak -e 's/^IMAGE_TAG=.*//' .env && rm -f .env.bak
+sed -i.bak -e 's/^IMAGE_TAG=.*//' -e '/^KODUS_LICENSE_KEY=/d' .env && rm -f .env.bak
+# Synthetic, unsigned license keys (the installer decodes, the API verifies).
+b64url() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+jwt() { printf '%s.%s.c2ln' "$(b64url '{"alg":"EdDSA"}')" "$(b64url "$1")"; }
+KEY_RUNTIME=$(jwt '{"plan":"enterprise","seats":5,"features":["kody-runtime"],"exp":4102444800}')
+KEY_ALL=$(jwt '{"plan":"enterprise","seats":5,"features":["all"],"exp":4102444800}')
+KEY_EXPIRED=$(jwt '{"plan":"enterprise","seats":5,"features":["kody-runtime"],"exp":946684800}')
+set_key() { sed -i.bak '/^KODUS_LICENSE_KEY=/d' .env && rm -f .env.bak && { [ -z "$1" ] || printf 'KODUS_LICENSE_KEY="%s"\n' "$1" >>.env; }; }
+set_key "$KEY_RUNTIME"
 export KODUS_RUNTIME_SKIP_CHOWN=1
 
 pass=0 fail=0
@@ -119,6 +130,29 @@ t "install.sh refuses an unknown profile" fails_with "unknown cell profile 'dock
     ./scripts/runtime/install.sh --check --cell-profile docker-kata --release unreleased
 t "install.sh refuses a release with no row" fails_with "is not in compatibility.tsv" \
     ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release 2.2.10
+
+# Licensing: every refusal happens before generate.sh writes anything.
+export KODUS_RUNTIME_HUB_IMAGE
+lic() { ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased --hub-host runtime.example.internal --evidence-url https://runtime-evidence.example.internal "$@"; }
+mv runtime/state "$TMP/state.licensed"
+set_key ""
+t "install.sh refuses without a license key" fails_with "No license key: KODUS_LICENSE_KEY is not set" lic
+t "  ... and generated nothing" test ! -e runtime/state/secrets.env
+set_key "$KEY_ALL"
+t "install.sh refuses a key whose features are [all]" fails_with 'does not grant kody-runtime (features: all' lic
+set_key "$KEY_EXPIRED"
+t "install.sh refuses an expired key" fails_with "expired on 2000-01-01" lic
+set_key "not.a-license"
+t "install.sh refuses a malformed key" fails_with "cannot be read" lic
+t "the refusal names what to do" fails_with "Get a license key that lists kody-runtime" lic
+t "the refusal never prints the key" sh -c '! ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1 | grep -qF "not.a-license"'
+t "install.sh --skip-license-check goes on" lic --skip-license-check
+rm -rf runtime/state && mv "$TMP/state.licensed" runtime/state
+t "compose.sh up refuses without a granting key" fails_with "not licensed for Kody Runtime" ./scripts/runtime/compose.sh up -d --no-start
+t "compose.sh config is not gated" ./scripts/runtime/compose.sh config -q
+t "upgrade.sh refuses before stopping anything" fails_with "not licensed for Kody Runtime" ./scripts/runtime/upgrade.sh --release unreleased --no-backup
+set_key "$KEY_RUNTIME"
+t "a granting key: install.sh names it, never prints it" sh -c 'out=$(./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1) && printf "%s" "$out" | grep -q "License: KODUS_LICENSE_KEY in .env grants kody-runtime (plan enterprise, expires 2100-01-01)" && ! printf "%s" "$out" | grep -qF "$1"' _ "$KEY_RUNTIME"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

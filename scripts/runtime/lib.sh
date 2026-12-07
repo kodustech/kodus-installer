@@ -159,3 +159,52 @@ rt_compose() {
         ${override[@]+"${override[@]}"} \
         --profile runtime "$@"
 }
+
+# shellcheck source=../license-lib.sh
+. "$RT_ROOT/scripts/license-lib.sh"
+
+# rt_license_db_keys: the license keys stored through the app, read from the
+# bundled Postgres when it runs (`<org id>|<key>` lines, never printed). Empty
+# with an external Postgres or a stopped one.
+rt_license_db_keys() {
+    [ "$(rt_env_get "$RT_ROOT/.env" USE_LOCAL_DB)" != false ] || return 0
+    local dc=(docker compose --project-directory "$RT_ROOT" --env-file "$RT_ROOT/.env" -f "$RT_ROOT/docker-compose.yml")
+    [ -n "$("${dc[@]}" ps -q db_kodus_postgres 2>/dev/null)" ] || return 0
+    # shellcheck disable=SC2016 # expanded by the container's shell
+    printf '%s\n' "$KODUS_LICENSE_DB_SQL" | "${dc[@]}" exec -T db_kodus_postgres \
+        sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAX -F "|" -v ON_ERROR_STOP=1' 2>/dev/null || true
+}
+
+# rt_license_require: refuses to go on unless a license key of this install
+# grants kody-runtime (scripts/license-lib.sh): KODUS_LICENSE_KEY of .env, or a
+# key stored in the app (bundled Postgres). The API is the real gate; this one
+# keeps an honest install from running a Runtime that would never serve.
+# KODUS_RUNTIME_SKIP_LICENSE_CHECK=1 (install.sh --skip-license-check) skips it,
+# for a key the installer cannot see (stored in the app, external Postgres).
+rt_license_require() {
+    if [ "${KODUS_RUNTIME_SKIP_LICENSE_CHECK:-0}" = 1 ]; then
+        rt_warn "license check skipped (--skip-license-check): the API still refuses the Runtime to an organization whose license does not grant kody-runtime"
+        return 0
+    fi
+    local db report rc=0 line
+    db=$(rt_license_db_keys)
+    report=$(kodus_license_scan "$RT_ROOT/.env" "$db") || rc=$?
+    if [ "$rc" = 0 ]; then
+        line=$(printf '%s\n' "$report" | grep '^granted|' | head -n1)
+        rt_ok "License: $(printf '%s' "${line#granted|}" | sed 's/|/ /')"
+        return 0
+    fi
+    {
+        printf 'Kody Runtime is a paid add-on: no license key of this install grants kody-runtime, so no Runtime component starts.\n'
+        if [ -n "$report" ]; then
+            printf '%s\n' "$report" | while IFS='|' read -r _ where what; do printf '  %s %s\n' "$where" "$what"; done
+        else
+            printf '  No license key: KODUS_LICENSE_KEY is not set in .env and no key is stored in the app.\n'
+        fi
+        [ "$(rt_env_get "$RT_ROOT/.env" USE_LOCAL_DB)" != false ] ||
+            printf '  Keys stored in the app are not read with an external Postgres.\n'
+        printf 'Get a license key that lists kody-runtime from Kodus, then set it as KODUS_LICENSE_KEY in .env (or in Settings > License) and run this again.\n'
+        printf 'A key stored in the app that this check cannot read: --skip-license-check.\n'
+    } >&2
+    rt_die "not licensed for Kody Runtime (docs/runtime.md, License)"
+}

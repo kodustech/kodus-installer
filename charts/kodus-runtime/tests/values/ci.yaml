@@ -1,5 +1,6 @@
 # What every test renders with: images by a placeholder digest, the product's
-# Postgres and RabbitMQ named, a release version and a registration token.
+# Postgres and RabbitMQ named, a release version, a registration token and a
+# license key that grants kody-runtime.
 images:
   hub: registry.example/kodus-runtime-hub@sha256:0000000000000000000000000000000000000000000000000000000000000001
   worker: registry.example/kodus-runtime-worker@sha256:0000000000000000000000000000000000000000000000000000000000000001
@@ -15,3 +16,7 @@ controlPlane:
   releaseVersion: unreleased
 cell:
   registration: { token: kcr_example }
+# A synthetic, unsigned key (the chart decodes it; only the API verifies):
+# {"plan":"enterprise","seats":5,"features":["kody-runtime"],"exp":4102444800}
+license:
+  key: eyJhbGciOiJFZERTQSJ9.eyJwbGFuIjoiZW50ZXJwcmlzZSIsInNlYXRzIjo1LCJmZWF0dXJlcyI6WyJrb2R5LXJ1bnRpbWUiXSwiZXhwIjo0MTAyNDQ0ODAwfQ.c2ln

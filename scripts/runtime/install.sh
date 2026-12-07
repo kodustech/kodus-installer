@@ -12,7 +12,15 @@
 #   --release <r>     the product release whose Runtime images to pin
 #                     (default: IMAGE_TAG of .env; `unreleased` for local builds)
 #   --check           resolve and validate only; start nothing
+#   --skip-license-check  go on without a license key that grants kody-runtime
+#                     (for a key stored in the app that this script cannot
+#                     read: external Postgres). The API still refuses the
+#                     Runtime to an organization whose license does not grant it.
 #   every option of scripts/runtime/generate.sh (--hub-host, --openbao-host, ...)
+#
+# Kody Runtime is a paid add-on: nothing is generated or started unless a
+# license key of this install (KODUS_LICENSE_KEY of .env, or a key stored in
+# the app) lists kody-runtime and has not expired (docs/runtime.md, License).
 #
 # Test hook (never on a real install): KODUS_RUNTIME_TEST_NO_PRODUCT=1 leaves
 # the product's api and worker out (and so their read grants), for
@@ -29,6 +37,7 @@ while [ $# -gt 0 ]; do
         --cell-profile) PROFILE=${2:?}; shift 2 ;;
         --release) RELEASE=${2:?}; shift 2 ;;
         --check) CHECK_ONLY=1; shift ;;
+        --skip-license-check) export KODUS_RUNTIME_SKIP_LICENSE_CHECK=1; shift ;;
         -h | --help) usage; exit 0 ;;
         --rotate-certs) GEN_ARGS+=("$1"); shift ;;
         --*) GEN_ARGS+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
@@ -39,6 +48,7 @@ done
 ENV_FILE="$RT_ROOT/.env"
 [ -f "$ENV_FILE" ] || rt_die ".env not found: install Kodus first (docs/compose.md)"
 docker compose version >/dev/null 2>&1 || rt_die "the Runtime needs Docker Compose v2 (docker compose)"
+rt_license_require
 
 [ -n "$PROFILE" ] || PROFILE=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_CELL_PROFILE)
 case "$PROFILE" in
