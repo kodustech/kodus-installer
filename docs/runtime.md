@@ -124,7 +124,10 @@ it yet.
 - Ports: `3410/tcp` reachable from every cell host (the hub; mTLS after enrollment), `3420/tcp` reachable from cell
   hosts and from users' browsers (evidence; put it behind your TLS proxy), `8200/tcp` reachable from cell hosts
   (OpenBao, TLS). `3411` and `3430` stay on the Compose network.
-- About 1 GB of memory for the hub, the runtime-worker and OpenBao together.
+- About 1 GB of memory for the hub, the runtime-worker and OpenBao together. Each runs under a limit, so a leak in one
+  never takes the product down with it: OpenBao 512 MB and 1 CPU, the hub 1 GB and 1 CPU, the runtime-worker 2 GB and
+  2 CPUs, `runtime-init` 512 MB and 1 CPU. `RUNTIME_<OPENBAO|HUB|WORKER|INIT>_MEM_LIMIT` and `..._CPUS` in `.env`
+  change them (then `scripts/runtime/install.sh`).
 
 ### Cell host, `docker-gvisor`
 

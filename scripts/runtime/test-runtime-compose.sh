@@ -87,6 +87,10 @@ t "hub: production mTLS settings" j '.services["runtime-hub"].environment | .RUN
 t "worker: a fixed DBOS executor id and a release version (the production image refuses to start without them)" j '.services["runtime-worker"].environment | (.RUNTIME_EXECUTOR_ID | test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$") and . != "local") and (.RUNTIME_RELEASE_VERSION | length > 0)'
 t "worker: no CA key mounted" j '[.services["runtime-worker"].volumes[] | select(.target == "/runtime/pki/ca.key")] | length == 0'
 t "hub, worker, openbao: images by digest" j '[.services["runtime-hub","runtime-worker","runtime-openbao"].image | test("@sha256:[0-9a-f]{64}$")] | all'
+# Finding: the control plane ran without memory or CPU limits on the Kodus
+# host: a leak in one of them could take the product down with it.
+t "hub, worker, openbao, init: memory and CPU limits" j '[.services["runtime-hub","runtime-worker","runtime-openbao","runtime-init"] | (.mem_limit != null and .cpus != null)] | all'
+t "  ... overridable from .env or the environment" sh -c 'RUNTIME_HUB_MEM_LIMIT=3g RUNTIME_WORKER_CPUS=3 ./scripts/runtime/compose.sh config --format json | jq -e ".services[\"runtime-hub\"].mem_limit | tostring | . == \"3221225472\"" >/dev/null && RUNTIME_WORKER_CPUS=3 ./scripts/runtime/compose.sh config --format json | jq -e ".services[\"runtime-worker\"].cpus == 3" >/dev/null'
 t "openbao: IPC_LOCK, bound to loopback by default" j '(.services["runtime-openbao"].cap_add | index("IPC_LOCK")) and .services["runtime-openbao"].ports[0].host_ip == "127.0.0.1"'
 
 ./scripts/runtime/generate.sh --sandbox-provider runtime >/dev/null
