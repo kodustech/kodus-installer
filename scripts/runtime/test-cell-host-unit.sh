@@ -253,6 +253,18 @@ test_memory_reserve_survives_upgrade_while_claims_use_memory() {
     has "-memory-reserve-mb 7168" "$ETC/cell.env"
 }
 
+test_reinstall_and_check_keep_the_reserve_while_claims_use_memory() {
+    new_host
+    meminfo 16384 10240
+    installed
+    meminfo 16384 2048
+    installed
+    has "-memory-reserve-mb 7168" "$ETC/cell.env"
+    load check
+    settings_defaults
+    [ "$MEMORY_RESERVE_MB" = 7168 ]
+}
+
 test_memory_flags_reach_the_cell() {
     new_host
     installed --memory-reserve-mb 4096 --memory-allocatable-mb 8192

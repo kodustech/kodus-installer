@@ -207,8 +207,10 @@ settings_defaults() {
     fi
     # The reserve is read once, at install, before the cell holds any memory:
     # what the host's other apps (Kodus itself, on a shared server) use then,
-    # plus the cell's own 1 GB. An upgrade keeps it (the cell's claims would
-    # count as the host's otherwise).
+    # plus the cell's own 1 GB. Once a cell is installed, every command keeps
+    # it (check, a re-install, an upgrade): its claims would count as the
+    # host's otherwise.
+    [ -n "$MEMORY_RESERVE_MB" ] || MEMORY_RESERVE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_RESERVE_MB)
     if [ -z "$MEMORY_RESERVE_MB" ]; then
         local total avail
         total=$(meminfo_mb MemTotal) avail=$(meminfo_mb MemAvailable)
