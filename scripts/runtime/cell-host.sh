@@ -125,7 +125,11 @@ done
 # names another: an upgrade, a backup and uninstall --purge use the same one.
 [ -n "$WORKDIR_R" ] || WORKDIR_R=$(rt_env_get "$ETC/cell.env" KODUS_CELL_WORKDIR)
 WORKDIR_R=${WORKDIR_R:-$DEFAULT_WORKDIR}
-case "$WORKDIR_R" in /*) ;; *) rt_die "--workdir $WORKDIR_R: an absolute path" ;; esac
+case "$WORKDIR_R" in
+    *[!A-Za-z0-9/._-]*) rt_die "--workdir $WORKDIR_R: letters, digits and / . _ - only" ;;
+    /*) ;;
+    *) rt_die "--workdir $WORKDIR_R: an absolute path" ;;
+esac
 WORKDIR="$PREFIX$WORKDIR_R"
 
 # settings_defaults [from-installed]: what a flag did not set comes from the
@@ -609,8 +613,29 @@ write_local_pki() { # write_local_pki [rotate]
 cell_id_of() { openssl x509 -in "$1" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= *//p'; }
 
 # --- configuration ----------------------------------------------------------
+host_docker() { # the docker the units run, by absolute path
+    local p
+    p=$(command -v "$DOCKER" || echo /usr/bin/docker)
+    case "$p" in /*) printf '%s' "$p" ;; *) printf /usr/bin/docker ;; esac
+}
+
+# render_unit SRC DEST: a unit as this host runs it. Its placeholders:
+# @DOCKER@ the host's docker; @WORKDIR@ --workdir. A unit that names
+# /var/lib/kodus-cell itself (before @WORKDIR@) gets --workdir there too. A
+# placeholder this script does not know is refused rather than installed.
+render_unit() {
+    local left
+    sed -e "s|@DOCKER@|$(host_docker)|g" -e "s|@WORKDIR@|$WORKDIR_R|g" \
+        -e "s|$DEFAULT_WORKDIR/|$WORKDIR_R/|g" "$1" >"$2"
+    left=$(grep -o '@[A-Z][A-Z_]*@' "$2" | sort -u | tr '\n' ' ' || true)
+    if [ -n "$left" ]; then
+        rm -f "$2"
+        rt_die "$(basename "$1") has placeholders this cell-host.sh does not fill: ${left% } (use the cell-host.sh of the same kodus-installer release as the units)"
+    fi
+}
+
 write_config() {
-    local docker_path injector_args='' sandbox_args='' browser_args=''
+    local injector_args='' sandbox_args='' browser_args=''
     umask 077
     mkdir -p "$ETC" "$WORKDIR/work" "$WORKDIR/state" "$WORKDIR/mirror-cache"
     cat >"$ETC/cell.yaml" <<EOF
@@ -678,15 +703,13 @@ EOF
     # Each release keeps the settings it ran with, for rollback.
     cp "$ETC/cell.env" "$PREFIX$REL_DIR/cell.env"
     chmod 700 "$WORKDIR/mirror-cache"
-    docker_path=$(command -v "$DOCKER" || echo /usr/bin/docker)
-    case "$docker_path" in /*) ;; *) docker_path=/usr/bin/docker ;; esac
     mkdir -p "$UNITS"
     local u
     # Each release keeps the units it ran with too: a rollback puts them back
     # (the egress and the injector take flags an older release does not know).
     mkdir -p "$PREFIX$REL_DIR/systemd"
     for u in $UNIT_NAMES; do
-        sed "s|@DOCKER@|$docker_path|g" "$RT_DATA/cell/systemd/$u" >"$UNITS/$u"
+        render_unit "$RT_DATA/cell/systemd/$u" "$UNITS/$u"
         chmod 644 "$UNITS/$u"
         cp "$UNITS/$u" "$PREFIX$REL_DIR/systemd/$u"
     done

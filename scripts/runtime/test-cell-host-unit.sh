@@ -173,6 +173,29 @@ test_extra_cell_args_refuses_what_breaks_cell_env() {
     fails_with "--extra-cell-args: no quotes, backslashes" installed --extra-cell-args '-x "$(id)"'
 }
 
+# Finding: --workdir was honoured by cell.yaml but the egress unit kept
+# mounting /var/lib/kodus-cell/mirror-cache, filling the root disk with the
+# registry mirror while the workdir sat empty.
+test_custom_workdir_reaches_the_egress_mirror_cache() {
+    new_host
+    installed --workdir /srv/kodus-cell
+    has "-v /srv/kodus-cell/mirror-cache:/var/cache/kodus-mirror" "$UNITS/kodus-cell-egress.service"
+    hasnt "/var/lib/kodus-cell" "$UNITS/kodus-cell-egress.service"
+    # And the copy the release keeps for a rollback.
+    has "-v /srv/kodus-cell/mirror-cache:" "$H/root$(readlink "$OPT/current")/systemd/kodus-cell-egress.service"
+}
+
+test_unit_placeholders_are_substituted_and_unknown_ones_refused() {
+    new_host
+    load install --workdir /srv/kodus-cell
+    printf 'ExecStart=@DOCKER@ run -v @WORKDIR@/mirror-cache:/m\n' >"$H/u.service"
+    render_unit "$H/u.service" "$H/out.service"
+    has "-v /srv/kodus-cell/mirror-cache:/m" "$H/out.service"
+    hasnt "@" "$H/out.service"
+    printf 'X=@SOMETHING_NEW@\n' >"$H/v.service"
+    fails_with "@SOMETHING_NEW@" render_unit "$H/v.service" "$H/out2.service"
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     trap '[ -z "${H:-}" ] || rm -rf "$H"' EXIT
