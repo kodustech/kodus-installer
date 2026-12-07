@@ -33,8 +33,11 @@ rt_compose rm -sf runtime-worker runtime-hub runtime-openbao runtime-init
 if [ "${KODUS_RUNTIME_TEST_NO_PRODUCT:-0}" != 1 ]; then
     product=(-f "$RT_ROOT/docker-compose.yml")
     [ ! -f "$RT_ROOT/docker-compose.override.yml" ] || product+=(-f "$RT_ROOT/docker-compose.override.yml")
+    rt_warn "the API and the worker restart now, without the Runtime env: Kodus is unavailable to its users for the minute they take to start"
     docker compose --project-directory "$RT_ROOT" "${product[@]}" up -d --force-recreate api worker
 fi
+# The next install.sh recreates them with the Runtime env again.
+rm -f "$RT_STATE/product.sha256"
 rt_ok "Runtime services removed; the API and the worker run without the Runtime."
 
 if [ "$PURGE" = 1 ]; then

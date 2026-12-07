@@ -178,5 +178,48 @@ printf 'unreleased\t1\tunreleased\t1\tgvisor\tnote\n9.9.9\t2\tunreleased\t1\tgvi
 t "upgrade.sh refuses a release no cell fits, before stopping anything" fails_with "no cell release in runtime/compatibility.tsv speaks the protocol of the hub of 9.9.9" \
     env KODUS_RUNTIME_COMPAT_FILE="$TMP/compat.tsv" ./scripts/runtime/upgrade.sh --release 9.9.9 --no-backup
 
+# Finding: install.sh (and upgrade.sh through it) recreated the product's API
+# and worker on every run, cutting Kodus off for its users on a re-run that
+# changed nothing. A docker that logs what it is asked stands in here.
+mkdir -p "$TMP/stub"
+cat >"$TMP/stub/docker" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_LOG"
+case "$*" in
+    "compose version"*) echo "Docker Compose version v2.30.0" ;;
+    *" config api worker") cat "$STUB_PRODUCT_CONFIG" ;;
+    *"rabbitmqctl -q list_users"*) echo kodus_runtime ;;
+esac
+exit 0
+STUB
+chmod 755 "$TMP/stub/docker"
+printf 'services:\n  api:\n    environment:\n      RUNTIME_ENABLED: "true"\n' >"$TMP/product-config"
+stub_install() { # stub_install LOG: install.sh against the stub docker; LOG.out its output
+    : >"$1"
+    PATH="$TMP/stub:$PATH" STUB_LOG="$1" STUB_PRODUCT_CONFIG="$TMP/product-config" \
+        ./scripts/runtime/install.sh --release unreleased >"$1.out" 2>&1 || { cat "$1.out"; return 1; }
+}
+recreated_and_warned() { # recreated_and_warned LOG
+    grep -q -- "up -d --force-recreate api worker" "$1" && grep -q "the API and the worker restart" "$1.out" ||
+        { cat "$1" "$1.out"; return 1; }
+}
+not_recreated() { # not_recreated LOG
+    ! grep -q -- "--force-recreate" "$1" && grep -q -- "up -d --no-recreate api worker" "$1" && grep -q "not restarted" "$1.out" ||
+        { cat "$1" "$1.out"; return 1; }
+}
+rm -f runtime/state/product.sha256
+t "install.sh, first run: runs" stub_install "$TMP/run1.log"
+t "  ... recreates the API and the worker, and says so first" recreated_and_warned "$TMP/run1.log"
+t "install.sh re-run, nothing changed: runs" stub_install "$TMP/run2.log"
+t "  ... the API and the worker are not recreated" not_recreated "$TMP/run2.log"
+printf '      RUNTIME_NEW_SETTING: "1"\n' >>"$TMP/product-config"
+t "install.sh re-run, their configuration changed: runs" stub_install "$TMP/run3.log"
+t "  ... recreated" recreated_and_warned "$TMP/run3.log"
+: >"$TMP/un.log"
+PATH="$TMP/stub:$PATH" STUB_LOG="$TMP/un.log" ./scripts/runtime/uninstall.sh >"$TMP/un.log.out" 2>&1 || true
+t "uninstall.sh says the API and the worker restart before restarting them" grep -q "the API and the worker restart" "$TMP/un.log.out"
+t "  ... and the next install recreates them" test ! -e runtime/state/product.sha256
+[ -e runtime/state/compose.env ] || mv runtime/state/compose.env.uninstalled runtime/state/compose.env
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

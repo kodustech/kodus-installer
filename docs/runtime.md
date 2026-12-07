@@ -175,7 +175,9 @@ What it does, in this order: checks the license ([License](#license)), pins the 
 generates the secrets and certificates (`scripts/runtime/generate.sh`), creates the Postgres roles and databases
 (`runtime-init`), the RabbitMQ user `kodus_runtime`, starts OpenBao, the hub (which applies the Runtime migrations),
 recreates the API and the worker with the Runtime env (the API applies the product migrations), applies the read
-grants once the tables exist, and starts the runtime-worker.
+grants once the tables exist, and starts the runtime-worker. A re-run (and `upgrade.sh`, which runs it) recreates the
+API and the worker only when their merged configuration changed (image, env, mounts), and says so before it does:
+Kodus is unavailable to its users while they start. `uninstall.sh` restarts them too, without the Runtime env.
 
 From then on `scripts/install.sh` keeps the Runtime env on the API and the worker, and
 `scripts/runtime/compose.sh` is `docker compose` over both files (`compose.sh ps`, `compose.sh logs -f runtime-hub`).
