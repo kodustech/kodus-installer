@@ -14,6 +14,20 @@ Only versions published to the registry are listed. A version merged but never
 published (0.2.3 to 0.2.7, 0.3.0, 0.3.1, 0.3.3, 0.3.5, 0.3.6) is folded into the
 next published one.
 
+## [0.4.2] — unreleased
+
+### Added
+
+- `services.<name>.extraVolumes` and `extraVolumeMounts`: Volume and VolumeMount
+  lists for a service's pod and container (for example a CA or a credential file
+  mounted read-only from a Secret).
+
+### Fixed
+
+- The `helm test` pods (api health, webhooks health, datastores) take the
+  chart-wide scheduling (`nodeSelector`, `tolerations`, `affinity`), so they can
+  land on a dedicated, tainted node pool.
+
 ## [0.4.1] — 2026-11-30 · Kodus 2.2.13
 
 Patch: only the Kodus release moved. No chart templates changed.
