@@ -254,6 +254,55 @@ t "threat: the installer vendors the shared injector policy kodus-ai removed" sh
     ! grep -n "kodus-runtime-injector" scripts/runtime/sync-from-kodus-ai.sh && [ ! -e runtime/openbao/policies/kodus-runtime-injector.hcl ] &&
     for p in api hub admin claim-org claim-environment; do grep -q "docker/openbao/policies/kodus-runtime-$p.hcl" scripts/runtime/sync-from-kodus-ai.sh || { echo "$p not synced"; exit 1; }; done'
 
+# --- upgrade.sh: nothing stops before every refusal; a later failure restarts the worker
+mkdir -p "$TMP/upbin"
+cat >"$TMP/upbin/docker" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"\$UPGRADE_DOCKER_LOG"
+case " \$* " in *" runtime-init"*) echo 0 ;; esac
+[ -z "\${UPGRADE_FAIL:-}" ] || case " \$* " in *"\$UPGRADE_FAIL"*) exit 1 ;; esac
+exit 0
+STUB
+chmod 755 "$TMP/upbin/docker"
+printf 'admin-sid\n' >"$TMP/admin-sid"
+upgrade_at() { # upgrade_at STATE_DIR ARGS...: a test-mode upgrade with a stub docker and a stub install.sh outcome
+    local st=$1; shift
+    : >"$TMP/upgrade-docker.log"
+    tm env PATH="$TMP/upbin:$PATH" UPGRADE_FAIL="${UPGRADE_FAIL:-}" UPGRADE_DOCKER_LOG="$TMP/upgrade-docker.log" KODUS_RUNTIME_STATE="$st" \
+        KODUS_RUNTIME_HUB_IMAGE="$HUB_IMG" KODUS_RUNTIME_WORKER_IMAGE="$WORKER_IMG" \
+        ./scripts/runtime/upgrade.sh --release unreleased --no-backup --wait-claims 1 \
+        --openbao-admin-secret-id "$TMP/admin-sid" "$@"
+}
+gen_at up-ok --evidence-url https://runtime-evidence.example.internal >"$TMP/up.log" 2>&1 || cat "$TMP/up.log"
+printf 'KODUS_RUNTIME_RELEASE=unreleased\n' >"$TMP/up-ok/compose.env"
+cp -R "$TMP/up-ok" "$TMP/up-shared" && chmod g+w "$TMP/up-shared"
+stopped_worker() { grep -n "stop runtime-worker" "$TMP/upgrade-docker.log" >/dev/null; }
+upgrade_refused_running() { # upgrade_refused_running TEXT STATE ARGS...: refuses, says TEXT, never stopped the worker
+    local text=$1; shift
+    ! upgrade_at "$@" >"$TMP/up.out" 2>&1 || { echo "upgrade succeeded"; return 1; }
+    grep -F -- "$text" "$TMP/up.out" >/dev/null || { cat "$TMP/up.out"; return 1; }
+    ! stopped_worker || { echo "the worker was stopped:"; cat "$TMP/upgrade-docker.log"; return 1; }
+}
+t "threat: an upgrade on a runtime/state it then refuses (owner, modes) leaves the runtime-worker stopped" \
+    upgrade_refused_running "writable by other users" "$TMP/up-shared"
+cp -R "$TMP/up-ok" "$TMP/up-http"
+sed -i.bak -e 's|^RUNTIME_EVIDENCE_PUBLIC_URL=.*|RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420|' -e 's|^RUNTIME_EVIDENCE_BIND=.*|RUNTIME_EVIDENCE_BIND=0.0.0.0|' \
+    -e '/^RUNTIME_EVIDENCE_INSECURE_HTTP=/d' "$TMP/up-http/settings.env" && rm -f "$TMP/up-http/settings.env.bak"
+t "threat: an upgrade of an install with plain-HTTP evidence stops the worker, then generate.sh refuses" \
+    upgrade_refused_running "plain HTTP" "$TMP/up-http"
+upgrade_insecure_ok() { # past every check: the worker stops and install.sh runs (OpenBao is not there to answer)
+    upgrade_at "$TMP/up-http" --evidence-insecure-http >"$TMP/up.out" 2>&1 || true
+    stopped_worker && grep -F "OpenBao..." "$TMP/up.out" >/dev/null || { cat "$TMP/up.out"; return 1; }
+}
+t "  ... --evidence-insecure-http reaches generate.sh through upgrade.sh" upgrade_insecure_ok
+upgrade_fails_after_stop() {
+    ! UPGRADE_FAIL="--wait runtime-hub" upgrade_at "$TMP/up-ok" >"$TMP/up.out" 2>&1 || { echo "upgrade succeeded"; return 1; }
+    stopped_worker || { echo "worker never stopped:"; cat "$TMP/up.out"; return 1; }
+    sed -n "/stop runtime-worker/,\$p" "$TMP/upgrade-docker.log" | grep -n "up -d runtime-worker" >/dev/null ||
+        { cat "$TMP/upgrade-docker.log" "$TMP/up.out"; return 1; }
+}
+t "threat: a failure after the runtime-worker stopped leaves it stopped" upgrade_fails_after_stop
+
 # --- db-init.sh: passwords through psql's environment, never its argv ---------
 mkdir -p "$TMP/stubbin"
 cat >"$TMP/stubbin/psql" <<EOF

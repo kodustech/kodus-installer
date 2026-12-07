@@ -14,16 +14,20 @@
 # with the admin AppRole's secret id the operator keeps offline: install.sh
 # runs it once OpenBao is up, before the hub starts.
 #
-# Usage: scripts/runtime/upgrade.sh --release <r> --openbao-admin-secret-id <file> (--backup-dir <dir> --unseal-key-out <file> | --no-backup) [--wait-claims <minutes>] [--skip-license-check]
-# Refuses before anything stops unless a license key runs Kody Runtime
-# (install.sh, --skip-license-check).
+# Usage: scripts/runtime/upgrade.sh --release <r> --openbao-admin-secret-id <file> (--backup-dir <dir> --unseal-key-out <file> | --no-backup) [--wait-claims <minutes>] [--skip-license-check] [generate.sh options]
+#   generate.sh options (--evidence-url, --evidence-insecure-http, --pg-sslmode,
+#   --pg-ca-file, ...) go to install.sh, as for a re-install.
+# Every check that can refuse (license, release, runtime/state's ownership,
+# the OpenBao model, the settings generate.sh would write) runs before
+# anything stops; if a step fails after the runtime-worker stopped, it is
+# started again.
 # Rollback: scripts/runtime/install.sh --release <previous>. The Runtime's
 # migrations only add tables, so older code runs on the newer schema.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 
-RELEASE='' BACKUP_DIR='' KEY_OUT='' NO_BACKUP=0 WAIT_MIN=30 ADMIN_SECRET_ID=''
+RELEASE='' BACKUP_DIR='' KEY_OUT='' NO_BACKUP=0 WAIT_MIN=30 ADMIN_SECRET_ID='' GEN_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --release) RELEASE=${2:?}; shift 2 ;;
@@ -33,7 +37,9 @@ while [ $# -gt 0 ]; do
         --wait-claims) WAIT_MIN=${2:?}; shift 2 ;;
         --openbao-admin-secret-id) ADMIN_SECRET_ID=${2:?}; shift 2 ;;
         --skip-license-check) export KODUS_RUNTIME_SKIP_LICENSE_CHECK=1; shift ;;
-        -h | --help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --rotate-certs | --evidence-insecure-http) GEN_ARGS+=("$1"); shift ;;
+        --*) GEN_ARGS+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
         *) rt_die "unknown argument $1" ;;
     esac
 done
@@ -44,6 +50,7 @@ done
     rt_die "--backup-dir and --unseal-key-out (or --no-backup) are required"
 OLD=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_RELEASE)
 [ -n "$OLD" ] || rt_die "no Runtime install in $RT_STATE"
+rt_state_guard
 rt_openbao_model_guard
 rt_require_cmds curl python3
 rt_license_require
@@ -52,6 +59,11 @@ rt_license_require
     rt_die "no cell release in runtime/compatibility.tsv speaks the protocol of the hub of $RELEASE"
 rt_image "$RELEASE" hub >/dev/null
 rt_image "$RELEASE" worker >/dev/null
+# The settings this install saved, with this run's options: an older install
+# may hold one generate.sh now refuses (plain-HTTP evidence without
+# --evidence-insecure-http). Refused here, not after the worker stopped.
+"$RT_SCRIPTS_DIR/generate.sh" --check ${GEN_ARGS[@]+"${GEN_ARGS[@]}"} ||
+    rt_die "generate.sh refuses this install's settings: nothing was stopped; re-run with the options it names"
 
 rt_info "Waiting for claims in flight to end (up to $WAIT_MIN min)..."
 deadline=$(($(date +%s) + WAIT_MIN * 60))
@@ -61,11 +73,20 @@ while :; do
     [ "$(date +%s)" -ge "$deadline" ] && rt_die "$n claim(s) still pending, bound or held: wait for them, or release them from the Runtime screens"
     sleep 15
 done
+restart_worker() {
+    local rc=$?
+    [ "$rc" = 0 ] && return 0
+    rt_warn "the upgrade failed (exit $rc) after the runtime-worker stopped: starting it again"
+    rt_compose up -d runtime-worker || rt_warn "could not start the runtime-worker: scripts/runtime/compose.sh up -d runtime-worker"
+    exit "$rc"
+}
+trap restart_worker EXIT
 rt_compose stop runtime-worker
 
 if [ "$NO_BACKUP" = 0 ]; then
     "$RT_SCRIPTS_DIR/backup.sh" --out "$BACKUP_DIR" --unseal-key-out "$KEY_OUT"
 fi
-"$RT_SCRIPTS_DIR/install.sh" --release "$RELEASE" --openbao-admin-secret-id "$ADMIN_SECRET_ID"
+"$RT_SCRIPTS_DIR/install.sh" --release "$RELEASE" --openbao-admin-secret-id "$ADMIN_SECRET_ID" ${GEN_ARGS[@]+"${GEN_ARGS[@]}"}
+trap - EXIT
 rt_ok "Runtime control plane: $OLD -> $RELEASE."
 rt_info "Cells: scripts/runtime/cell-host.sh upgrade --release $(rt_cell_release_for "$RELEASE") on each cell host."

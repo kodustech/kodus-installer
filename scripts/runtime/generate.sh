@@ -54,6 +54,9 @@
 #   --pg-ca-file <file>|none      the CA that signs Postgres's certificate (default:
 #                                 the system's CAs); kept in pki/pg-ca.pem
 #   --rotate-certs                re-issue every leaf certificate
+#   --check                       validate the settings (saved ones and these
+#                                 options) and write nothing (upgrade.sh, before
+#                                 it stops anything)
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -61,7 +64,7 @@ set -euo pipefail
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
 ENV_FILE=$(rt_hook KODUS_ENV_FILE "$RT_ROOT/.env")
-ROTATE=0
+ROTATE=0 CHECK=0
 SET_HUB_HOST='' SET_OPENBAO_HOST='' SET_EVIDENCE_URL='' SET_GIT_API='' SET_PROXY_FROM=''
 SET_HUB_BIND='' SET_OPENBAO_BIND='' SET_EVIDENCE_BIND='' SET_SANDBOX='' SET_EVIDENCE_INSECURE=''
 SET_PG_SSLMODE='' SET_PG_CA=''
@@ -81,6 +84,7 @@ while [ $# -gt 0 ]; do
         --pg-ca-file) SET_PG_CA=${2:?}; shift 2 ;;
         --sandbox-provider) SET_SANDBOX=${2:?}; shift 2 ;;
         --rotate-certs) ROTATE=1; shift ;;
+        --check) CHECK=1; shift ;;
         -h | --help) usage; exit 0 ;;
         *) rt_die "unknown option $1 (see --help)" ;;
     esac
@@ -92,8 +96,8 @@ rt_require_cmds openssl awk sed grep
 umask 077
 rt_state_guard
 rt_openbao_model_guard
-mkdir -p "$RT_STATE"/pki "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
-chmod 700 "$RT_STATE"/pki "$RT_STATE"/openbao "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
+[ "$CHECK" = 1 ] || mkdir -p "$RT_STATE"/pki "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
+[ "$CHECK" = 1 ] || chmod 700 "$RT_STATE"/pki "$RT_STATE"/openbao "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
 
 # --- settings (non-secret, persisted) ---------------------------------------
 SETTINGS="$RT_STATE/settings.env"
@@ -164,6 +168,13 @@ PG_SSLMODE=verify-full
 case "$PG_SSLMODE" in disable | require | verify-ca | verify-full) ;; *) rt_die "--pg-sslmode must be disable, require, verify-ca or verify-full" ;; esac
 if [ "$PG_BUNDLED" = 0 ] && [ "$PG_SSLMODE" != verify-full ]; then
     rt_warn "Postgres at $pg_host_env with sslmode=$PG_SSLMODE: the Runtime's clients do not verify who they send passwords to (--pg-sslmode verify-full)"
+fi
+if [ -n "$SET_PG_CA" ] && [ "$SET_PG_CA" != none ]; then
+    openssl x509 -noout -in "$SET_PG_CA" 2>/dev/null || rt_die "--pg-ca-file $SET_PG_CA is not a PEM certificate"
+fi
+if [ "$CHECK" = 1 ]; then
+    rt_ok "Settings valid (generate.sh --check: nothing written)."
+    exit 0
 fi
 PG_CA="$RT_STATE/pki/pg-ca.pem"
 if [ "$SET_PG_CA" = none ]; then
