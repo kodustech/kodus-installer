@@ -38,6 +38,6 @@ jobs:
         run: ./scripts/test-doctor.sh --show
 
       # The license reader under every POSIX shell on the runner, with
-      # synthetic keys: [kody-runtime], [all], [], expired, malformed.
+      # synthetic keys: Teams, Enterprise, free, no plan, expired, malformed.
       - name: License key reader
         run: ./scripts/test-license.sh

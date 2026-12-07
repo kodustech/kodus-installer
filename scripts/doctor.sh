@@ -654,7 +654,7 @@ fi
 
 section "Kody Runtime license"
 
-# Whether a license key of this install grants the paid kody-runtime feature,
+# Whether a license key of this install runs Kody Runtime (Teams or Enterprise),
 # and until when (scripts/license-lib.sh). The keys are read, never printed:
 # KODUS_LICENSE_KEY of .env, and the keys stored in the app (bundled Postgres).
 license_db_keys=""
@@ -673,16 +673,16 @@ if [ "$license_rc" = 0 ]; then
     echo "Kody Runtime license: ${license_granted}."
     doctor_add ok runtime.license "" "Kody Runtime license: ${license_granted}."
 elif [ -f runtime/state/compose.env ]; then
-    echo "Kody Runtime is installed, but no license key grants kody-runtime: ${license_lines:-no license key}."
+    echo "Kody Runtime is installed, but no license key runs it: ${license_lines:-no license key}."
     doctor_add unknown runtime.license "" \
-        "Kody Runtime is installed, but no license key grants kody-runtime: ${license_lines:-no license key is set}.${license_external}" \
+        "Kody Runtime is installed, but no license key runs it: ${license_lines:-no license key is set}.${license_external}" \
         "Organizations get 404 on the Runtime and no cell can register; scripts/runtime/install.sh and compose.sh up refuse to start it." \
-        "Install a license key that lists kody-runtime (KODUS_LICENSE_KEY in .env, or Settings > License), or remove the Runtime (scripts/runtime/uninstall.sh)."
+        "Install a Teams or Enterprise license key (KODUS_LICENSE_KEY in .env, or Settings > License), or remove the Runtime (scripts/runtime/uninstall.sh)."
 else
-    echo "Kody Runtime (paid add-on) is not licensed: ${license_lines:-no license key is set}."
+    echo "Kody Runtime (Teams and Enterprise plans) is not licensed: ${license_lines:-no license key is set}."
     doctor_add info runtime.license "" \
-        "Kody Runtime (paid add-on) is not licensed: ${license_lines:-no license key is set}.${license_external}" \
-        "" "To use it, get a license key that lists kody-runtime (docs/runtime.md, License)."
+        "Kody Runtime (Teams and Enterprise plans) is not licensed: ${license_lines:-no license key is set}.${license_external}" \
+        "" "To use it, get a Teams or Enterprise license key (docs/runtime.md, License)."
 fi
 
 section "Reviews"

@@ -389,8 +389,8 @@ if $K get deploy "${RELEASE}-api" >/dev/null 2>&1; then
     ok "Kody Runtime license: KODUS_LICENSE_KEY of ${RELEASE}-api $(kodus_license_describe)."
   else
     doctor_add info runtime.license "" \
-      "Kody Runtime (paid add-on) is not licensed: KODUS_LICENSE_KEY of ${RELEASE}-api $(kodus_license_describe). A key stored in the app is not read here." \
-      "" "To use it, get a license key that lists kody-runtime (docs/runtime.md, License); charts/kodus-runtime refuses to render without one."
+      "Kody Runtime (Teams and Enterprise plans) is not licensed: KODUS_LICENSE_KEY of ${RELEASE}-api $(kodus_license_describe). A key stored in the app is not read here." \
+      "" "To use it, get a Teams or Enterprise license key (docs/runtime.md, License); charts/kodus-runtime refuses to render without one."
   fi
 fi
 

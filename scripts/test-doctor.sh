@@ -203,20 +203,20 @@ check "bundled RabbitMQ stopped: no repeated or mislabelled lines" 0 "Reviews: O
 # Kody Runtime license (scripts/license-lib.sh): synthetic, unsigned keys.
 b64url() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 jwt() { printf '%s.%s.c2ln' "$(b64url '{"alg":"EdDSA"}')" "$(b64url "$1")"; }
-K_RT=$(jwt '{"plan":"enterprise","features":["kody-runtime"],"exp":4102444800}')
-K_ALL=$(jwt '{"plan":"enterprise","features":["all"],"exp":4102444800}')
-K_OLD=$(jwt '{"plan":"enterprise","features":["kody-runtime"],"exp":946684800}')
-EXTRA_NEEDLES=("i Kody Runtime (paid add-on) is not licensed: no license key is set.")
+K_RT=$(jwt '{"plan":"enterprise","exp":4102444800}')
+K_ALL=$(jwt '{"plan":"free_byok","features":["all"],"exp":4102444800}')
+K_OLD=$(jwt '{"plan":"enterprise","exp":946684800}')
+EXTRA_NEEDLES=("i Kody Runtime (Teams and Enterprise plans) is not licensed: no license key is set.")
 check "no license key: an i line, verdict unchanged" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK"
 printf 'KODUS_LICENSE_KEY=%s\n' "$K_ALL" >> "$WORK/install/.env"
-EXTRA_NEEDLES=("KODUS_LICENSE_KEY in .env does not grant kody-runtime (features: all")
+EXTRA_NEEDLES=("KODUS_LICENSE_KEY in .env does not run Kody Runtime (plan free_byok")
 ABSENT_NEEDLES=("$K_ALL")
-check "key with [all]: not licensed, key never shown" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK"
-EXTRA_NEEDLES=("Kody Runtime license: key stored in the app for organization 0000aaaa grants kody-runtime (plan enterprise, expires 2100-01-01).")
+check "free key: not licensed, key never shown" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK"
+EXTRA_NEEDLES=("Kody Runtime license: key stored in the app for organization 0000aaaa runs Kody Runtime (plan enterprise, expires 2100-01-01).")
 ABSENT_NEEDLES=("$K_RT")
 check "key stored in the app grants it: listed with --verbose, key never shown" 0 "Reviews: OK" DOCTOR_TEST_VERBOSE=1 STUB_APP_TSV="$APP_OK" "STUB_DB_LICENSE=0000aaaa|$K_RT"
 mkdir -p "$WORK/install/runtime/state" && : > "$WORK/install/runtime/state/compose.env"
-EXTRA_NEEDLES=("? Kody Runtime is installed, but no license key grants kody-runtime: KODUS_LICENSE_KEY in .env does not grant" "key stored in the app for organization 0000bbbb expired on 2000-01-01" "Fix: Install a license key that lists kody-runtime")
+EXTRA_NEEDLES=("? Kody Runtime is installed, but no license key runs it: KODUS_LICENSE_KEY in .env does not run" "key stored in the app for organization 0000bbbb expired on 2000-01-01" "Fix: Install a Teams or Enterprise license key")
 ABSENT_NEEDLES=("$K_ALL" "$K_OLD")
 check "Runtime installed without a granting key: a ? line" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK" "STUB_DB_LICENSE=0000bbbb|$K_OLD"
 rm -rf "$WORK/install/runtime"

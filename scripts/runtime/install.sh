@@ -12,15 +12,15 @@
 #   --release <r>     the product release whose Runtime images to pin
 #                     (default: IMAGE_TAG of .env; `unreleased` for local builds)
 #   --check           resolve and validate only; start nothing
-#   --skip-license-check  go on without a license key that grants kody-runtime
+#   --skip-license-check  go on without a license key that runs Kody Runtime
 #                     (for a key stored in the app that this script cannot
 #                     read: external Postgres). The API still refuses the
 #                     Runtime to an organization whose license does not grant it.
 #   every option of scripts/runtime/generate.sh (--hub-host, --openbao-host, ...)
 #
-# Kody Runtime is a paid add-on: nothing is generated or started unless a
+# Kody Runtime runs on the Teams and Enterprise plans: nothing is generated or started unless a
 # license key of this install (KODUS_LICENSE_KEY of .env, or a key stored in
-# the app) lists kody-runtime and has not expired (docs/runtime.md, License).
+# the app) is on a Teams or Enterprise plan and has not expired (docs/runtime.md, License).
 #
 # Test hook (never on a real install): KODUS_RUNTIME_TEST_NO_PRODUCT=1 leaves
 # the product's api and worker out (and so their read grants), for

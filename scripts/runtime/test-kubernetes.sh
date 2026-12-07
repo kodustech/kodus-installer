@@ -236,10 +236,10 @@ psql_admin kodus_db -c "CREATE TABLE IF NOT EXISTS public.runtime_secrets (organ
 VALUES="$WORK/values.yaml"
 TOKEN="kcr_$(openssl rand 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
 ORG=$(uuidgen | tr 'A-Z' 'a-z')
-# A synthetic, unsigned license key that lists kody-runtime: the chart decodes
+# A synthetic, unsigned Enterprise license key: the chart decodes
 # it (templates/license.yaml); no product API runs here to verify it.
 b64url() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-LICENSE_KEY="$(b64url '{"alg":"EdDSA"}').$(b64url '{"plan":"test","features":["kody-runtime"],"exp":4102444800}').c2ln"
+LICENSE_KEY="$(b64url '{"alg":"EdDSA"}').$(b64url '{"plan":"enterprise","exp":4102444800}').c2ln"
 cat >"$VALUES" <<EOF
 license:
   key: $LICENSE_KEY

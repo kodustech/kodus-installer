@@ -1,8 +1,8 @@
 {{- /*
-Renders nothing: fails the whole release unless the license key grants
-kody-runtime (values.yaml, license). Same rule as scripts/license-lib.sh: the
-`features` claim lists "kody-runtime" (not "all", not a plan), and `exp`, when
-present, is not past. The key is never written to an object or a message.
+Renders nothing: fails the whole release unless the license key runs Kody
+Runtime (values.yaml, license). Same rule as scripts/license-lib.sh: the `plan`
+claim is teams or enterprise (or a variant such as enterprise_managed), and
+`exp`, when present, is not past. The key is never written to an object or a message.
 */ -}}
 {{- $l := .Values.license | default dict -}}
 {{- if not $l.skipCheck -}}
@@ -33,18 +33,18 @@ present, is not past. The key is never written to an object or a message.
 {{- $state = "cannot be read (not a Kodus license key)" -}}
 {{- else -}}
 {{- $payload = $json | fromJson -}}
-{{- $features := list -}}
-{{- if kindIs "slice" $payload.features }}{{ $features = $payload.features }}{{ end -}}
+{{- $plan := "" -}}
+{{- if kindIs "string" $payload.plan }}{{ $plan = $payload.plan }}{{ end -}}
 {{- $exp := 0 -}}
 {{- if kindIs "float64" $payload.exp }}{{ $exp = int64 $payload.exp }}{{ end -}}
 {{- if and (gt (int64 $exp) 0) (lt (int64 $exp) (now | unixEpoch | int64)) -}}
 {{- $state = printf "expired on %s" (dateInZone "2006-01-02" (int64 $exp) "UTC") -}}
-{{- else if not (has "kody-runtime" $features) -}}
-{{- $state = printf "does not grant kody-runtime (features: %s; a plan or \"all\" does not include it)" (join "," $features | default "none") -}}
+{{- else if not (regexMatch "^(teams|enterprise)(_.*)?$" (lower $plan)) -}}
+{{- $state = printf "does not run Kody Runtime (plan %s; it needs Teams or Enterprise)" ($plan | default "none") -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if $state -}}
-{{- fail (printf "Kody Runtime is a paid add-on: the license key in %s %s, so nothing is installed. Get a license key that lists kody-runtime from Kodus and pass it as license.key or license.existingSecret (docs/runtime.md, License)." $where $state) -}}
+{{- fail (printf "Kody Runtime runs on the Teams and Enterprise plans: the license key in %s %s, so nothing is installed. Get a Teams or Enterprise license key from Kodus and pass it as license.key or license.existingSecret (docs/runtime.md, License)." $where $state) -}}
 {{- end -}}
 {{- end -}}

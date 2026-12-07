@@ -8,11 +8,12 @@
 # Installing the cell needs a cluster admin: it creates two namespaces, a
 # ValidatingAdmissionPolicy and, optionally, the RuntimeClass.
 
-# Kody Runtime is a paid add-on: the chart renders nothing unless the license
-# key lists kody-runtime and has not expired (docs/runtime.md, License). The
+# Kody Runtime runs on the Teams and Enterprise plans: the chart renders nothing
+# unless the license key's plan is one of them and it has not expired
+# (docs/runtime.md, License). The
 # payload is decoded, not verified: the product API verifies the signature
 # and refuses the Runtime (404, no cell registration token) to an organization
-# whose license does not grant it. The key is the product's KODUS_LICENSE_KEY.
+# whose plan does not run it. The key is the product's KODUS_LICENSE_KEY.
 license:
   key: ""              # the key itself, or:
   existingSecret: ""   # a Secret in this namespace that holds it (read with

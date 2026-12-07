@@ -4,7 +4,7 @@
 # POST /runtime/cells/registration-tokens. In the web app the same token is
 # Kody Runtime -> Settings -> Cells -> Connect cell; this script is for a host
 # without a browser. The token goes to stdout or to --out (0600), never to a log.
-# The API mints it only for an organization whose license grants kody-runtime
+# The API mints it only for an organization whose plan runs Kody Runtime (Teams or Enterprise)
 # and that is on the alpha release track (404 otherwise).
 #
 # Usage: scripts/runtime/cell-token.sh --api-url <url> [--email <owner email>] [--out <file>]
@@ -52,7 +52,7 @@ code=${res##*$'\n'}
 res=${res%$'\n'*}
 case "$code" in
     2??) ;;
-    404) rt_die "the API answered 404: Kody Runtime is not open to this organization. It needs a license key that lists kody-runtime (docs/runtime.md, License) and the alpha release track (scripts/runtime/release-track.sh)" ;;
+    404) rt_die "the API answered 404: Kody Runtime is not open to this organization. It needs a Teams or Enterprise plan (docs/runtime.md, License) and the alpha release track (scripts/runtime/release-track.sh)" ;;
     *) rt_die "the API refused the token request (HTTP $code: the caller must be the org owner; the Runtime must be installed)" ;;
 esac
 cell_token=$(printf '%s' "$res" | json_field token)

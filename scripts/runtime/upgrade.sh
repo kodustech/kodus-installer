@@ -9,7 +9,7 @@
 # one protocol version of the hub (runtime/compatibility.tsv).
 #
 # Usage: scripts/runtime/upgrade.sh --release <r> (--backup-dir <dir> --unseal-key-out <file> | --no-backup) [--wait-claims <minutes>] [--skip-license-check]
-# Refuses before anything stops unless a license key grants kody-runtime
+# Refuses before anything stops unless a license key runs Kody Runtime
 # (install.sh, --skip-license-check).
 # Rollback: scripts/runtime/install.sh --release <previous>. The Runtime's
 # migrations only add tables, so older code runs on the newer schema.

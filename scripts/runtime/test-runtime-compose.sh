@@ -11,7 +11,7 @@
 #   4. install.sh refuses an unpublished image, a floating release and an
 #      unknown profile, each with its reason;
 #   5. install.sh, upgrade.sh and compose.sh up refuse without a license key
-#      that grants kody-runtime (synthetic unsigned keys built here), before
+#      that runs Kody Runtime (synthetic unsigned keys built here), before
 #      anything is generated, and --skip-license-check goes on.
 # Usage: scripts/runtime/test-runtime-compose.sh
 set -euo pipefail
@@ -25,9 +25,9 @@ sed -i.bak -e 's/^IMAGE_TAG=.*//' -e '/^KODUS_LICENSE_KEY=/d' .env && rm -f .env
 # Synthetic, unsigned license keys (the installer decodes, the API verifies).
 b64url() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 jwt() { printf '%s.%s.c2ln' "$(b64url '{"alg":"EdDSA"}')" "$(b64url "$1")"; }
-KEY_RUNTIME=$(jwt '{"plan":"enterprise","seats":5,"features":["kody-runtime"],"exp":4102444800}')
-KEY_ALL=$(jwt '{"plan":"enterprise","seats":5,"features":["all"],"exp":4102444800}')
-KEY_EXPIRED=$(jwt '{"plan":"enterprise","seats":5,"features":["kody-runtime"],"exp":946684800}')
+KEY_RUNTIME=$(jwt '{"plan":"enterprise","seats":5,"exp":4102444800}')
+KEY_FREE=$(jwt '{"plan":"free_byok","seats":5,"features":["all"],"exp":4102444800}')
+KEY_EXPIRED=$(jwt '{"plan":"enterprise","seats":5,"exp":946684800}')
 set_key() { sed -i.bak '/^KODUS_LICENSE_KEY=/d' .env && rm -f .env.bak && { [ -z "$1" ] || printf 'KODUS_LICENSE_KEY="%s"\n' "$1" >>.env; }; }
 set_key "$KEY_RUNTIME"
 export KODUS_RUNTIME_SKIP_CHOWN=1
@@ -138,21 +138,21 @@ mv runtime/state "$TMP/state.licensed"
 set_key ""
 t "install.sh refuses without a license key" fails_with "No license key: KODUS_LICENSE_KEY is not set" lic
 t "  ... and generated nothing" test ! -e runtime/state/secrets.env
-set_key "$KEY_ALL"
-t "install.sh refuses a key whose features are [all]" fails_with 'does not grant kody-runtime (features: all' lic
+set_key "$KEY_FREE"
+t "install.sh refuses a free key" fails_with 'does not run Kody Runtime (plan free_byok' lic
 set_key "$KEY_EXPIRED"
 t "install.sh refuses an expired key" fails_with "expired on 2000-01-01" lic
 set_key "not.a-license"
 t "install.sh refuses a malformed key" fails_with "cannot be read" lic
-t "the refusal names what to do" fails_with "Get a license key that lists kody-runtime" lic
+t "the refusal names what to do" fails_with "Get a Teams or Enterprise license key" lic
 t "the refusal never prints the key" sh -c '! ./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1 | grep -qF "not.a-license"'
 t "install.sh --skip-license-check goes on" lic --skip-license-check
 rm -rf runtime/state && mv "$TMP/state.licensed" runtime/state
-t "compose.sh up refuses without a granting key" fails_with "not licensed for Kody Runtime" ./scripts/runtime/compose.sh up -d --no-start
+t "compose.sh up refuses without a Teams or Enterprise key" fails_with "not licensed for Kody Runtime" ./scripts/runtime/compose.sh up -d --no-start
 t "compose.sh config is not gated" ./scripts/runtime/compose.sh config -q
 t "upgrade.sh refuses before stopping anything" fails_with "not licensed for Kody Runtime" ./scripts/runtime/upgrade.sh --release unreleased --no-backup
 set_key "$KEY_RUNTIME"
-t "a granting key: install.sh names it, never prints it" sh -c 'out=$(./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1) && printf "%s" "$out" | grep -q "License: KODUS_LICENSE_KEY in .env grants kody-runtime (plan enterprise, expires 2100-01-01)" && ! printf "%s" "$out" | grep -qF "$1"' _ "$KEY_RUNTIME"
+t "a granting key: install.sh names it, never prints it" sh -c 'out=$(./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1) && printf "%s" "$out" | grep -q "License: KODUS_LICENSE_KEY in .env runs Kody Runtime (plan enterprise, expires 2100-01-01)" && ! printf "%s" "$out" | grep -qF "$1"' _ "$KEY_RUNTIME"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

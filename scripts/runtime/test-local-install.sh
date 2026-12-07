@@ -98,11 +98,11 @@ sed -i -e "s|^IMAGE_TAG=.*|IMAGE_TAG=unreleased|" -e "s|^API_PG_DB_PASSWORD=.*|A
     -e "s|^RABBITMQ_DEFAULT_PASS=.*|RABBITMQ_DEFAULT_PASS=$MQPW|" \
     -e "s|^API_RABBITMQ_URI=.*|API_RABBITMQ_URI=amqp://kodus:$MQPW@rabbitmq:5672/kodus-ai|" .env
 grep -q '^IMAGE_TAG=' .env || echo 'IMAGE_TAG=unreleased' >>.env
-# A synthetic, unsigned key that lists kody-runtime: install.sh decodes it
+# A synthetic, unsigned Enterprise key: install.sh decodes it
 # (docs/runtime.md, License); no product API runs here to verify it.
 b64url() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 sed -i '/^KODUS_LICENSE_KEY=/d' .env
-printf 'KODUS_LICENSE_KEY=%s.%s.c2ln\n' "$(b64url '{"alg":"EdDSA"}')" "$(b64url '{"plan":"test","features":["kody-runtime"],"exp":4102444800}')" >>.env
+printf 'KODUS_LICENSE_KEY=%s.%s.c2ln\n' "$(b64url '{"alg":"EdDSA"}')" "$(b64url '{"plan":"enterprise","exp":4102444800}')" >>.env
 
 step "images: hub and worker from source, the test sandbox image"
 docker pull -q "$NODE_IMAGE" >/dev/null

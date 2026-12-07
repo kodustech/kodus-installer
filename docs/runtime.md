@@ -35,33 +35,33 @@ flowchart LR
 
 ## License
 
-Kody Runtime is a paid add-on. It needs a Kodus license key whose `features` list `kody-runtime` and that has not
-expired; no plan and no catch-all `all` includes it. Ask Kodus for a key with `kody-runtime`, then install it where the
-product reads it: `KODUS_LICENSE_KEY` in `.env` (Helm: the API's environment), or **Settings > License** in the app.
+Kody Runtime runs on the Teams and Enterprise plans, like heavy mode and Ultra review. It needs a Kodus license key
+whose `plan` is Teams or Enterprise (any variant, such as `enterprise_managed`) and that has not expired. Install it where
+the product reads it: `KODUS_LICENSE_KEY` in `.env` (Helm: the API's environment), or **Settings > License** in the app.
 
 The installer does not start any Runtime component without such a key:
 
-| Path | What happens without a granting key |
+| Path | What happens without a Teams or Enterprise key |
 |---|---|
-| `scripts/runtime/install.sh` (and `--check`) | Refuses before generating or starting anything, and says why: no key, a key that does not list `kody-runtime` (with the features it lists), an expired key (with the date), or a key it cannot read |
+| `scripts/runtime/install.sh` (and `--check`) | Refuses before generating or starting anything, and says why: no key, a key on another plan (with its plan), an expired key (with the date), or a key it cannot read |
 | `scripts/runtime/upgrade.sh` | Refuses before stopping anything |
 | `scripts/runtime/compose.sh up`, `start`, `restart`, `create` | Refuse; other commands (`ps`, `logs`, `config`, `down`) work |
 | `charts/kodus-runtime` | The render fails (`templates/license.yaml`): nothing is installed |
 | Cell hosts | A cell registers only with a token the API mints, and the API mints none for an unlicensed organization (`cell-token.sh` says so on its 404) |
 
 It reads `KODUS_LICENSE_KEY` of `.env` and, with the bundled Postgres, the keys stored in the app (one per
-organization; any one that grants is enough). It decodes the key's payload and does not verify its signature: the API
-does, and the API is the real gate (an organization whose license does not grant `kody-runtime` gets 404 on every
+organization; any one on Teams or Enterprise is enough). It decodes the key's payload and does not verify its signature: the API
+does, and the API is the real gate (an organization whose plan does not run it gets 404 on every
 Runtime route and cannot create a cell registration token). The key is never printed; the messages name where it was
-found, its plan, its expiry and its features.
+found, its plan and its expiry.
 
 `--skip-license-check` (`install.sh`, `upgrade.sh`; `KODUS_RUNTIME_SKIP_LICENSE_CHECK=1` for `compose.sh`) and
 `license.skipCheck=true` (the chart) go on without the check, for a key the installer cannot read: stored in the app
 with an external Postgres, or a chart rendered without cluster access (`helm template`, a GitOps controller) from
-`license.existingSecret`. The API still refuses the Runtime to an organization whose license does not grant it.
+`license.existingSecret`. The API still refuses the Runtime to an organization whose plan does not run it.
 
-`scripts/doctor.sh` (and `doctor-k8s.sh`, for the API's `KODUS_LICENSE_KEY`) reports whether a key grants
-`kody-runtime` and until when; a Runtime installed without one is a `?` line.
+`scripts/doctor.sh` (and `doctor-k8s.sh`, for the API's `KODUS_LICENSE_KEY`) reports whether a key runs
+Kody Runtime and until when; a Runtime installed without one is a `?` line.
 
 ## Status: images that do not exist yet
 
@@ -166,8 +166,8 @@ microVM kit.
 
 ### 1. Control plane
 
-On the Kodus host, from this repository, after `scripts/install.sh` brought Kodus up and a license key that grants
-`kody-runtime` is installed ([License](#license)):
+On the Kodus host, from this repository, after `scripts/install.sh` brought Kodus up and a Teams or Enterprise license
+key is installed ([License](#license)):
 
 ```bash
 sudo scripts/runtime/install.sh --cell-profile docker-gvisor --hub-host runtime.example.com \
@@ -446,7 +446,7 @@ helm install kodus-runtime charts/kodus-runtime -n kodus --set license.existingS
 kubectl -n kodus-runtime-cell logs deploy/kodus-runtime-cell -c cell | grep -E 'k8s.preflight|cell.start'
 ```
 
-The chart renders only with a license key that grants `kody-runtime` ([License](#license)): `license.key`, or
+The chart renders only with a Teams or Enterprise license key ([License](#license)): `license.key`, or
 `license.existingSecret` (key `license.secretKey`, default `KODUS_LICENSE_KEY`), read with `lookup` at install and
 upgrade.
 
@@ -501,10 +501,10 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `install.sh`: `not licensed for Kody Runtime` | No license key of this install lists `kody-runtime`, or it expired; the lines above name each key found | A key with `kody-runtime` in `KODUS_LICENSE_KEY` of `.env` or Settings > License ([License](#license)) |
+| `install.sh`: `not licensed for Kody Runtime` | No license key of this install is on Teams or Enterprise, or it expired; the lines above name each key found | A Teams or Enterprise key in `KODUS_LICENSE_KEY` of `.env` or Settings > License ([License](#license)) |
 | `install.sh` refuses, but the key is in Settings > License and Postgres is external | The installer reads stored keys from the bundled Postgres only | The same key in `KODUS_LICENSE_KEY` of `.env`, or `--skip-license-check` |
-| `helm install`: `Kody Runtime is a paid add-on: the license key in ...` | `license.key` or `license.existingSecret` missing, without `kody-runtime`, or expired | Pass a key that grants it; under `helm template` or GitOps, `license.key` or `license.skipCheck=true` |
-| `cell-token.sh`: `the API answered 404` | The organization is not licensed for `kody-runtime`, or not on the `alpha` track | Install the key; `release-track.sh --org <id> --track alpha` |
+| `helm install`: `Kody Runtime runs on the Teams and Enterprise plans: the license key in ...` | `license.key` or `license.existingSecret` missing, on another plan, or expired | Pass a Teams or Enterprise key; under `helm template` or GitOps, `license.key` or `license.skipCheck=true` |
+| `cell-token.sh`: `the API answered 404` | The organization's plan is not Teams or Enterprise, or it is not on the `alpha` track | Install the key; `release-track.sh --org <id> --track alpha` |
 | `install.sh`: the 'hub' image … is not published | No Runtime release yet | [Local builds](#pointing-at-local-builds-meanwhile) |
 | `install.sh`: pin the product release | `IMAGE_TAG=latest` | Set a release listed in `runtime/compatibility.tsv` |
 | `runtime-hub` restarting: `refused in the production image` | A dev switch reached the production image | Remove it; the hub takes no `RUNTIME_DEV_*` or plaintext mode |
