@@ -582,6 +582,61 @@ test_real_install_discards_an_earlier_dry_run_identity() {
     has "CELL_ID=cell-unit" "$ETC/cell.env"
 }
 
+# Finding: uninstall --remove-runsc removed a runsc the customer had before
+# the cell (install kept it, without a record), and uninstall left the images
+# install pulled and the claims' volumes behind.
+uninstall_now() { load uninstall "$@"; stub_steps; cmd_uninstall; }
+
+test_uninstall_keeps_a_runsc_the_cell_did_not_install() {
+    new_host
+    installed
+    mkdir -p "$LOCAL_BIN/gvisor-bin"
+    printf '#!/bin/sh\nexit 0\n' >"$LOCAL_BIN/runsc" && chmod 755 "$LOCAL_BIN/runsc"
+    uninstall_now --remove-runsc >"$H/out" 2>&1
+    test -x "$LOCAL_BIN/runsc" || { echo "the customer's runsc was removed"; cat "$H/out"; return 1; }
+    test -d "$LOCAL_BIN/gvisor-bin"
+    has "runsc was on this host before the cell" "$H/out"
+    hasnt "reload docker" "$H/systemctl.log"
+}
+
+test_uninstall_removes_the_runsc_install_put_there() {
+    new_host
+    local b
+    b=$(bundle)
+    load install --bundle "$b" --gvisor-archive "$H/gvisor.tar.bz2"
+    stub_steps
+    fake_gvisor
+    real install_gvisor
+    cmd_install >/dev/null
+    has "runsc" "$ETC/installed"
+    test -x "$LOCAL_BIN/runsc"
+    uninstall_now --remove-runsc >"$H/out" 2>&1
+    [ ! -e "$LOCAL_BIN/runsc" ] && [ ! -e "$LOCAL_BIN/gvisor-bin" ] && [ ! -e "$LOCAL_BIN/containerd-shim-runsc-v1" ]
+}
+
+test_uninstall_purge_removes_the_images_install_pulled_and_no_other() {
+    new_host
+    installed
+    touch "$H/images/example.invalid_theirs_1"
+    ensure_image example.invalid/theirs:1
+    ensure_image example.invalid/ours:1
+    has "image example.invalid/ours:1" "$ETC/installed"
+    hasnt "theirs" "$ETC/installed"
+    uninstall_now --purge >"$H/out" 2>&1
+    has "rmi example.invalid/ours:1" "$H/docker.log"
+    hasnt "rmi example.invalid/theirs:1" "$H/docker.log"
+    has "volume ls -q --filter label=kodus.cell=cell-unit" "$H/docker.log"
+}
+
+test_uninstall_purge_honours_a_custom_workdir() {
+    new_host
+    installed --workdir /srv/kodus-cell
+    test -d "$H/root/srv/kodus-cell/work"
+    uninstall_now --purge >/dev/null 2>&1
+    [ ! -e "$H/root/srv/kodus-cell" ] || { echo "/srv/kodus-cell kept"; return 1; }
+    [ ! -e "$ETC" ]
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     # A test removes the host it made; a child step (child) leaves it.

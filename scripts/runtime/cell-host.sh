@@ -20,6 +20,9 @@
 #   status    The units, the release, the cell id and the agent's metrics.
 #   backup    --out FILE   The cell's identity, local PKI, config and bake catalog.
 #   uninstall [--purge] [--remove-runsc]
+#             Removes exactly what install put here ($ETC_R/installed lists
+#             it): --purge also the images it pulled and --workdir;
+#             --remove-runsc gVisor, only when install installed it.
 #
 # The cell runs here under gVisor (runsc) in this host's rootful Docker.
 #
@@ -636,6 +639,16 @@ report() { # report LABEL: prints the result; true when nothing is missing
     printf '%sAll requirements of %s met.%s\n' "$RT_GREEN" "$1" "$RT_NC"
 }
 
+# --- what install put here -----------------------------------------------------
+# $ETC/installed: a line for each thing install added to this host that was
+# not there before (runsc; image REF), so that uninstall removes exactly that.
+manifest_add() {
+    mkdir -p "$ETC"
+    grep -Fx -- "$1" "$ETC/installed" >/dev/null 2>&1 || printf '%s\n' "$1" >>"$ETC/installed"
+}
+manifest_has() { grep -Fx -- "$1" "$ETC/installed" >/dev/null 2>&1; }
+manifest_images() { sed -n 's/^image //p' "$ETC/installed" 2>/dev/null || true; }
+
 # --- gVisor -----------------------------------------------------------------
 gvisor_release() { rt_rows "$RT_GVISOR" | awk -F '\t' 'NR == 1 { print $1 }'; }
 gvisor_sha() { rt_rows "$RT_GVISOR" | awk -F '\t' -v r="$1" -v a="$2" '$1 == r && $2 == a { print $3; exit }'; }
@@ -648,7 +661,10 @@ gvisor_sha() { rt_rows "$RT_GVISOR" | awk -F '\t' -v r="$1" -v a="$2" '$1 == r &
 SIDECARS="$LOCAL_BIN/gvisor-bin"
 
 install_gvisor() {
-    local arch rel sha tmp published have
+    local arch rel sha tmp published have mine=1
+    # A runsc registered before the cell's first install is the host's own:
+    # uninstall --remove-runsc leaves it, even when it is replaced here.
+    if runsc_registered && ! manifest_has runsc; then mine=0; fi
     if runsc_registered && [ "$REINSTALL_RUNSC" = 0 ]; then
         have=$(runsc --version 2>/dev/null | head -n1 || true)
         case "$have" in
@@ -702,6 +718,7 @@ install_gvisor() {
     # could unshare a user namespace; the cell refuses a runsc without it.
     run "$LOCAL_BIN/runsc" install --runtime runsc -- --oci-seccomp
     run "$SYSTEMCTL" reload docker
+    [ "$mine" = 0 ] || manifest_add runsc
 }
 
 # --- images and binaries ------------------------------------------------------
@@ -721,9 +738,10 @@ cell_ref() {
     rt_image "$RELEASE" "$1" "${2:-}"
 }
 
-ensure_image() { # ensure_image REF: present locally, pulled when not
+ensure_image() { # ensure_image REF: present locally, pulled when not (and recorded)
     "$DOCKER" image inspect "$1" >/dev/null 2>&1 && return 0
     run "$DOCKER" pull -q "$1" >/dev/null
+    manifest_add "image $1"
 }
 
 # pinned REF: REF as the cell takes it. The cell refuses an image named by a
@@ -739,7 +757,9 @@ pinned() {
         # A tag that moves later (a rebuilt :local) leaves this id untagged, and
         # an image prune would delete what a rollback to this release needs:
         # keep a tag of its own on it.
-        [ "$DRY_RUN" = 1 ] || "$DOCKER" tag "$id" "kodus-cell-pinned:${id:7:12}" >/dev/null 2>&1 || true
+        if [ "$DRY_RUN" = 0 ] && "$DOCKER" tag "$id" "kodus-cell-pinned:${id:7:12}" >/dev/null 2>&1; then
+            manifest_add "image kodus-cell-pinned:${id:7:12}"
+        fi
         printf '%s\n' "$id"
     elif [ "$DRY_RUN" = 1 ]; then
         printf '%s\n' "$1"
@@ -806,6 +826,7 @@ build_observer_image() { # the observer image: cmd/observer at /observer, nothin
     if [ -x "$PREFIX$REL_DIR/bin/observer" ]; then cp "$PREFIX$REL_DIR/bin/observer" "$ctx/observer"; fi
     printf 'FROM scratch\nCOPY observer /observer\n' >"$ctx/Dockerfile"
     run "$DOCKER" build -q -t "$OBSERVER_IMAGE" "$ctx" >/dev/null
+    manifest_add "image $OBSERVER_IMAGE"
     rm -rf "$ctx"
     OBSERVER_IMAGE=$(pinned "$OBSERVER_IMAGE")
 }
@@ -1264,20 +1285,32 @@ cmd_uninstall() {
         # Whatever the agent left: its machines and networks carry its label.
         "$DOCKER" ps -aq --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" rm -f -v >/dev/null 2>&1 || true
         "$DOCKER" network ls -q --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" network rm >/dev/null 2>&1 || true
+        "$DOCKER" volume ls -q --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" volume rm >/dev/null 2>&1 || true
     fi
+    local images runsc_mine=0
+    images=$(manifest_images)
+    manifest_has runsc && runsc_mine=1
     local u
     for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do run rm -f "$UNITS/$u"; done
     run "$SYSTEMCTL" daemon-reload
     if [ "$PURGE" = 1 ]; then
+        local i
+        for i in $images; do run "$DOCKER" rmi "$i" >/dev/null 2>&1 || true; done
         run rm -rf "$ETC" "$OPT" "$WORKDIR" "$REAPER_ENV"
         rt_info "Removed $ETC_R, $OPT_R, $WORKDIR_R."
     else
         rt_info "Kept $ETC_R (identity), $OPT_R and $WORKDIR_R; --purge removes them."
     fi
-    if [ "$REMOVE_RUNSC" = 1 ]; then
+    if [ "$REMOVE_RUNSC" = 1 ] && [ "$runsc_mine" = 0 ]; then
+        rt_warn "runsc was on this host before the cell ($ETC_R/installed does not list it): kept, with its Docker runtime and gvisor-bin/"
+    elif [ "$REMOVE_RUNSC" = 1 ]; then
         run "$LOCAL_BIN/runsc" uninstall --runtime runsc || true
         run "$SYSTEMCTL" reload docker
         run rm -rf "$LOCAL_BIN/runsc" "$LOCAL_BIN/containerd-shim-runsc-v1" "$SIDECARS"
+        if [ "$DRY_RUN" = 0 ] && [ -f "$ETC/installed" ]; then
+            grep -vx runsc "$ETC/installed" >"$ETC/installed.new" || true
+            mv "$ETC/installed.new" "$ETC/installed"
+        fi
     fi
     rt_ok "Cell ${cell:-?} removed from this host. Revoke it in Kodus too: POST /runtime/cells/${cell:-<id>}/revoke (org owner)."
 }
