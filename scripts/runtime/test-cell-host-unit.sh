@@ -103,6 +103,28 @@ fake_identity() { # fake_identity CELL_ID
         -out "$i/cert.pem" -subj "/O=kodus-runtime/OU=cell/CN=$1" -days 1 2>/dev/null
 }
 
+# A gVisor archive of the test's own, pinned in a gvisor.tsv of the test's own.
+fake_gvisor() {
+    mkdir -p "$H/gv/gvisor-bin"
+    printf '#!/bin/sh\necho "runsc version release-20990101.0"\n' >"$H/gv/runsc"
+    printf '#!/bin/sh\n' >"$H/gv/containerd-shim-runsc-v1"
+    printf '#!/bin/sh\n' >"$H/gv/gvisor-bin/gvisor_sentry"
+    chmod 755 "$H/gv/runsc" "$H/gv/containerd-shim-runsc-v1" "$H/gv/gvisor-bin/gvisor_sentry"
+    tar -cjf "$H/gvisor.tar.bz2" -C "$H/gv" runsc containerd-shim-runsc-v1 gvisor-bin
+    printf '20990101.0\t%s\t%s\t2099-01-01\n' "$(uname -m)" "$(sha512sum "$H/gvisor.tar.bz2" | cut -d' ' -f1)" >"$H/gvisor.tsv"
+    RT_GVISOR=$H/gvisor.tsv
+}
+
+# snapshot: every path under the test's host root, with each file's sum and
+# each link's target.
+snapshot() {
+    (cd "$H/root" && find . -print | LC_ALL=C sort | while IFS= read -r f; do
+        if [ -L "$f" ]; then printf '%s -> %s\n' "$f" "$(readlink "$f")"
+        elif [ -f "$f" ]; then printf '%s %s\n' "$f" "$(cksum <"$f")"
+        else printf '%s\n' "$f"; fi
+    done)
+}
+
 # stub_steps: the parts of install and upgrade that need a real host
 # (checks, gVisor, the images, cell register) do nothing, or the least.
 stub_steps() {
@@ -118,6 +140,14 @@ stub_steps() {
     }
     register_cell() { [ -s "$ETC/identity/cert.pem" ] || fake_identity cell-unit; CELL_ID=cell-unit; }
 }
+real() { # real FN...: cell-host.sh's own FN again, after stub_steps
+    local f
+    for f in "$@"; do
+        # shellcheck source=/dev/null
+        . <(sed -n "/^$f() {/,/^}/p" "$CH")
+    done
+}
+
 # installed [ARGS...]: a cell installed here with ARGS (stubbed host steps).
 installed() {
     local b
@@ -490,6 +520,67 @@ test_rollback_does_not_restart_over_live_claims() {
     hasnt "restart" "$H/systemctl.log"
 }
 rollback_now() { load rollback "$@"; stub_steps; cmd_rollback; }
+
+# Finding: --dry-run, documented as printing what would change, installed
+# runsc and gVisor's sidecars in /usr/local/bin, the cell's binaries, its PKI,
+# config and units, and a throwaway cell-dry-run identity a later real
+# install took as its own.
+test_dry_run_install_writes_nothing_on_the_host() {
+    new_host
+    local b before
+    b=$(bundle)
+    before=$(snapshot)
+    load install --bundle "$b" --dry-run --gvisor-archive "$H/gvisor.tar.bz2"
+    stub_steps
+    fake_gvisor
+    real install_gvisor register_cell
+    cmd_install >"$H/out" 2>&1 || { cat "$H/out"; return 1; }
+    [ "$(snapshot)" = "$before" ] || { diff <(printf '%s\n' "$before") <(snapshot) | head -20; return 1; }
+    hasnt "restart" "$H/systemctl.log"
+    if grep -E '^(pull|build|tag|create|cp|rm|network create)' "$H/docker.log"; then echo "docker changed"; return 1; fi
+    has "Dry run: nothing on this host changes" "$H/out"
+    rm -rf "$(sed -n 's/.*what would be written goes under \(.*\)$/\1/p' "$H/out")"
+}
+
+test_dry_run_stages_what_install_would_write() {
+    new_host
+    local b
+    b=$(bundle)
+    load install --bundle "$b" --dry-run --dry-run-dir "$H/dry"
+    stub_steps
+    real register_cell
+    cmd_install >"$H/out" 2>&1 || { cat "$H/out"; return 1; }
+    has "workDir: /var/lib/kodus-cell/work" "$H/dry/etc/kodus/cell/cell.yaml"
+    test -s "$H/dry/etc/systemd/system/kodus-cell.service"
+    has "[dry-run] KODUS_CELL_REGISTRATION_TOKEN=<token>" "$H/out"
+    [ ! -e "$H/root/etc" ] && [ ! -e "$H/root/opt" ]
+}
+
+test_dry_run_upgrade_writes_nothing_on_the_host() {
+    new_host
+    installed
+    local before
+    before=$(snapshot)
+    : >"$H/systemctl.log"
+    upgraded --release r2 --dry-run --dry-run-dir "$H/dry" >"$H/out" 2>&1 || { cat "$H/out"; return 1; }
+    [ "$(snapshot)" = "$before" ] || { diff <(printf '%s\n' "$before") <(snapshot) | head -20; return 1; }
+    hasnt "restart" "$H/systemctl.log"
+    has "KODUS_CELL_RELEASE=r2" "$H/dry/etc/kodus/cell/cell.env"
+}
+
+test_real_install_discards_an_earlier_dry_run_identity() {
+    new_host
+    load check
+    mkdir -p "$ETC/identity"
+    printf 'x\n' >"$ETC/identity/.dry-ca.key"
+    fake_identity cell-dry-run
+    printf 'CELL_ID=cell-dry-run\n' >"$ETC/cell.env"
+    installed
+    [ ! -e "$ETC/identity/.dry-ca.key" ] || { echo ".dry-ca.key kept"; return 1; }
+    openssl x509 -in "$ETC/identity/cert.pem" -noout -subject | grep 'CN *= *cell-unit' >/dev/null
+    openssl x509 -in "$ETC/observer-client-cert.pem" -noout -subject | grep 'CN *= *cell-unit' >/dev/null
+    has "CELL_ID=cell-unit" "$ETC/cell.env"
+}
 
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then

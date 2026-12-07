@@ -64,8 +64,12 @@
 #   --reinstall-runsc   replace a runsc that is already registered
 #   --min-free-gb N     free disk under --workdir below which the check fails
 #                       (default 20, the cell's -gvisor-build-state-min-free-gb)
-#   --dry-run           print what would change the host (Docker, systemd,
-#                       runsc install, cell register) instead of doing it
+#   --dry-run           change nothing on this host: what install, upgrade,
+#                       rollback or rotate-local-pki would write goes under a
+#                       staging directory instead, and what they would run
+#                       (Docker, systemd, runsc install, cell register) is
+#                       printed; uninstall prints what it would remove
+#   --dry-run-dir DIR   that staging directory (default: a new one under $TMPDIR)
 #
 # Test hooks (never needed on a real host): KODUS_CELL_ROOT (a prefix for
 # every path written), KODUS_CELL_DOCKER, KODUS_CELL_SYSTEMCTL,
@@ -88,7 +92,8 @@ OPT_R=/opt/kodus-cell
 ETC="$PREFIX$ETC_R"
 OPT="$PREFIX$OPT_R"
 UNITS="$PREFIX/etc/systemd/system"
-REAPER_ENV="$PREFIX/etc/kodus/cell-reaper.env"
+REAPER_ENV_R=/etc/kodus/cell-reaper.env
+REAPER_ENV="$PREFIX$REAPER_ENV_R"
 LOCAL_BIN="$PREFIX/usr/local/bin"
 UNIT_NAMES="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer"
 # Units a cell release ships only from some version on: installed when present.
@@ -121,7 +126,7 @@ SLICE_MEMORY_MAX_MB='' SLICE_CPU_QUOTA='' SLICE_TASKS_MAX='' METRICS_PORT=''
 EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPUS='' GVISOR_ARCHIVE='' REINSTALL_RUNSC=0
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRAIN_TIMEOUT_MIN=30 FORCE=0
-DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
+DRY_RUN_DIR='' DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
 while [ $# -gt 0 ]; do
     case "$1" in
         --bundle) BUNDLE=${2:?}; shift 2 ;;
@@ -158,6 +163,7 @@ while [ $# -gt 0 ]; do
         --purge) PURGE=1; shift ;;
         --remove-runsc) REMOVE_RUNSC=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --dry-run-dir) DRY_RUN_DIR=${2:?}; shift 2 ;;
         --drain-timeout) DRAIN_TIMEOUT_MIN=${2:?}; shift 2 ;;
         --force) FORCE=1; shift ;;
         -h | --help) usage; exit 0 ;;
@@ -244,6 +250,51 @@ settings_defaults() {
         *[!0-9]*) rt_die "--sandbox-cpus $SANDBOX_CPUS: a whole number" ;;
         *) [ "$SANDBOX_CPUS" -ge 1 ] || rt_die "--sandbox-cpus $SANDBOX_CPUS: at least 1" ;;
     esac
+}
+
+# begin_dry_run: under --dry-run, every path this script writes moves under
+# a staging directory, seeded with copies of what install, upgrade, rollback
+# and rotate-local-pki read on this host (the cell's config and identity, the
+# current and previous releases' config and units). Nothing written by the
+# rest of the command reaches this host; what it would run is printed (run).
+begin_dry_run() {
+    [ "$DRY_RUN" = 1 ] || return 0
+    local host=$PREFIX stage r rel f
+    stage=${DRY_RUN_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/kodus-cell-dry-run.XXXXXX")}
+    case "$stage" in /*) ;; *) stage="$(pwd)/$stage" ;; esac
+    stage=${stage%/}
+    [ -n "$stage" ] && [ "$stage" != "$host" ] || rt_die "--dry-run-dir $stage: a directory of its own, not this host's root"
+    mkdir -p "$stage"
+    if [ -d "$host$ETC_R" ]; then
+        mkdir -p "$stage${ETC_R%/*}"
+        cp -Rp "$host$ETC_R" "$stage$ETC_R" 2>/dev/null || rt_warn "dry run: $ETC_R is not readable here (run as root); staged without it"
+    fi
+    if [ -f "$host$REAPER_ENV_R" ]; then
+        cp -p "$host$REAPER_ENV_R" "$stage$REAPER_ENV_R" 2>/dev/null || true
+    fi
+    for r in current previous; do
+        rel=$(readlink "$host$OPT_R/$r" 2>/dev/null) || continue
+        mkdir -p "$stage$OPT_R" "$stage$rel"
+        ln -sfn "$rel" "$stage$OPT_R/$r"
+        for f in cell.env cell.yaml cell-reaper.env source systemd; do
+            [ ! -e "$host$rel/$f" ] || cp -Rp "$host$rel/$f" "$stage$rel/" 2>/dev/null || true
+        done
+    done
+    PREFIX=$stage DRY_RUN_STAGE=$stage
+    ETC="$PREFIX$ETC_R" OPT="$PREFIX$OPT_R" UNITS="$PREFIX/etc/systemd/system"
+    REAPER_ENV="$PREFIX$REAPER_ENV_R" LOCAL_BIN="$PREFIX/usr/local/bin" SIDECARS="$PREFIX/usr/local/bin/gvisor-bin"
+    WORKDIR="$PREFIX$WORKDIR_R"
+    rt_info "Dry run: nothing on this host changes; what would be written goes under $stage"
+}
+DRY_RUN_STAGE=''
+
+# discard_dry_run_leftovers: an identity with .dry-ca.key was written by the
+# --dry-run of an earlier cell-host.sh (a throwaway cell-dry-run identity, the
+# config and PKI made with it), never by cell register: nothing of it is kept.
+discard_dry_run_leftovers() {
+    [ "$DRY_RUN" = 0 ] && [ -e "$ETC/identity/.dry-ca.key" ] || return 0
+    rt_warn "$ETC_R holds what an earlier --dry-run wrote (the cell-dry-run identity): removed, the cell registers for real"
+    rm -rf "${ETC:?}"
 }
 
 run() { # run CMD...: changes the host; printed instead under --dry-run
@@ -1090,6 +1141,8 @@ cmd_install() {
     [ -n "$HUB_URL" ] || rt_die "the bundle names no HUB_URL"
     run_checks skip-runsc
     report "docker-gvisor (before runsc)" || exit 1
+    begin_dry_run
+    discard_dry_run_leftovers
     install_gvisor
     if [ "$DRY_RUN" = 0 ]; then
         run_checks
@@ -1106,6 +1159,10 @@ cmd_install() {
     stage_config
     activate_release
     start_units
+    if [ "$DRY_RUN" = 1 ]; then
+        rt_ok "Dry run of the install done: nothing on this host changed; what it would write is under $DRY_RUN_STAGE."
+        return 0
+    fi
     rt_ok "Cell $CELL_ID installed (release $RELEASE, $(readlink "$OPT/current"))."
     rt_info "Verify: journalctl -u kodus-cell -f (cell.hello, alerts.source_available); the Runtime screens list the cell."
 }
@@ -1124,6 +1181,7 @@ cmd_upgrade() {
     OPENBAO_ADDR=$(printf '%s' "$inj" | sed -n 's/.*-openbao-addr \([^ ]*\).*/\1/p')
     run_checks
     report docker-gvisor || exit 1
+    begin_dry_run
     resolve_images
     # Everything of the new release is staged beside the running one; only
     # then does current move, and the cell restart.
@@ -1136,11 +1194,16 @@ cmd_upgrade() {
     # agent refuses work until both alert feeds answer).
     run "$SYSTEMCTL" daemon-reload
     run "$SYSTEMCTL" restart kodus-cell.target
+    if [ "$DRY_RUN" = 1 ]; then
+        rt_ok "Dry run of the upgrade done: nothing on this host changed; what it would write is under $DRY_RUN_STAGE."
+        return 0
+    fi
     rt_ok "Cell $CELL_ID now runs $(readlink "$OPT/current"); 'cell-host.sh rollback' returns to $(readlink "$OPT/previous" 2>/dev/null || echo none)."
 }
 
 cmd_rollback() {
     require_root
+    begin_dry_run
     local prev cur
     prev=$(readlink "$OPT/previous" 2>/dev/null) || rt_die "no previous release to roll back to"
     cur=$(readlink "$OPT/current")
@@ -1157,6 +1220,7 @@ cmd_rollback() {
 
 cmd_rotate() {
     require_root
+    begin_dry_run
     CELL_ID=$(rt_env_get "$ETC/cell.env" CELL_ID)
     [ -n "$CELL_ID" ] || rt_die "no cell installed here"
     write_local_pki rotate

@@ -261,7 +261,9 @@ Alpine mirrors), `--upstream-dns` (default `1.1.1.1:53`; set your resolver on a 
 sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir` (the claims' scratch and state; put it
 on a disk of its own on a shared server), `--extra-cell-args "<flags>"` (more flags for the cell agent, appended to
 `CELL_ARGS`), `--gvisor-archive` (offline),
-`--dry-run` (prints what would change Docker, systemd and the enrollment instead of doing it).
+`--dry-run` (changes nothing on the host: what `install`, `upgrade`, `rollback` or `rotate-local-pki` would write goes under
+a staging directory, `--dry-run-dir` or a new one under `$TMPDIR`, and what they would run on Docker, systemd and the
+enrollment is printed; a later real install never reads it).
 `upgrade` keeps every one of these (they are in `/etc/kodus/cell/cell.env`); pass a flag again to change it.
 
 ## Verify
