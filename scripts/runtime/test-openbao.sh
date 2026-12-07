@@ -98,7 +98,7 @@ rt() { $C run --rm -T -e RUNTIME_INIT_MODE=release-track -e RUNTIME_INIT_ORG="${
 track_of() { admin "$PRODUCT_DB" "SELECT release_track FROM public.organizations WHERE uuid = '$1'"; }
 ORG1=11111111-1111-4111-8111-111111111111 ORG2=22222222-2222-4222-8222-222222222222
 lists_stable() { [ "$(rt 2>/dev/null | cut -f2 | sort -u)" = stable ] && [ "$(rt 2>/dev/null | grep -c .)" = 2 ]; }
-sets_one() { rt "$ORG1" alpha 2>/dev/null | grep -qx "$ORG1	alpha	one" && [ "$(track_of "$ORG1")" = alpha ] && [ "$(track_of "$ORG2")" = stable ]; }
+sets_one() { rt "$ORG1" alpha 2>/dev/null | grep -x "$ORG1	alpha	one" >/dev/null && [ "$(track_of "$ORG1")" = alpha ] && [ "$(track_of "$ORG2")" = stable ]; }
 says_missing() { ! rt 33333333-3333-4333-8333-333333333333 alpha >"$TMP/missing" 2>&1 && grep -q 'no organization 33333333' "$TMP/missing"; }
 sets_all() { rt all alpha >/dev/null 2>&1 && [ "$(track_of "$ORG2")" = alpha ]; }
 t "release-track lists the organizations, on stable" lists_stable

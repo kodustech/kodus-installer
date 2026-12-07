@@ -12,7 +12,10 @@
 #      unknown profile, each with its reason;
 #   5. install.sh, upgrade.sh and compose.sh up refuse without a license key
 #      that runs Kody Runtime (synthetic unsigned keys built here), before
-#      anything is generated, and --skip-license-check goes on.
+#      anything is generated, and --skip-license-check goes on;
+#   6. a reinstall after uninstall.sh reads the parked compose.env, an external
+#      RabbitMQ stops install.sh before anything starts, and upgrade.sh refuses
+#      a release no cell fits before stopping the worker.
 # Usage: scripts/runtime/test-runtime-compose.sh
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -52,7 +55,7 @@ fails_with() { # fails_with TEXT CMD...: the command fails and says TEXT
         echo "succeeded, expected a failure naming: $text"
         return 1
     fi
-    printf '%s\n' "$out" | grep -qF -- "$text" || { printf 'failed without "%s":\n%s\n' "$text" "$out"; return 1; }
+    printf '%s\n' "$out" | grep -F -- "$text" >/dev/null || { printf 'failed without "%s":\n%s\n' "$text" "$out"; return 1; }
 }
 
 d() { printf 'example.invalid/kodus-runtime-%s@sha256:%064d' "$1" 0; }
@@ -153,6 +156,28 @@ t "compose.sh config is not gated" ./scripts/runtime/compose.sh config -q
 t "upgrade.sh refuses before stopping anything" fails_with "not licensed for Kody Runtime" ./scripts/runtime/upgrade.sh --release unreleased --no-backup
 set_key "$KEY_RUNTIME"
 t "a granting key: install.sh names it, never prints it" sh -c 'out=$(./scripts/runtime/install.sh --check --cell-profile docker-gvisor --release unreleased 2>&1) && printf "%s" "$out" | grep -q "License: KODUS_LICENSE_KEY in .env runs Kody Runtime (plan enterprise, expires 2100-01-01)" && ! printf "%s" "$out" | grep -qF "$1"' _ "$KEY_RUNTIME"
+
+# Uninstall parks compose.env (scripts/install.sh re-applies the Runtime env
+# while it exists); the next install takes its profile and release from it.
+cp runtime/state/compose.env "$TMP/compose.env.keep"
+mv runtime/state/compose.env runtime/state/compose.env.uninstalled
+t "install.sh after uninstall: profile and release from the parked compose.env" ./scripts/runtime/install.sh --check
+t "  ... and the parked file is gone" test ! -e runtime/state/compose.env.uninstalled
+cp "$TMP/compose.env.keep" runtime/state/compose.env
+
+# An external RabbitMQ: the install stops before starting anything until the
+# operator says kodus_runtime exists there.
+cp .env "$TMP/env.keep"
+sed -i.bak 's/^USE_LOCAL_RABBITMQ=.*/USE_LOCAL_RABBITMQ=false/' .env && rm -f .env.bak
+grep -q '^USE_LOCAL_RABBITMQ=false' .env || echo 'USE_LOCAL_RABBITMQ=false' >>.env
+t "external RabbitMQ: install.sh stops before starting anything" fails_with "re-run with --external-rabbitmq-ready. Nothing was started." \
+    ./scripts/runtime/install.sh --release unreleased
+cp "$TMP/env.keep" .env
+
+# A release whose hub no cell release fits: refused before the worker stops.
+printf 'unreleased\t1\tunreleased\t1\tgvisor\tnote\n9.9.9\t2\tunreleased\t1\tgvisor\tnote\n' >"$TMP/compat.tsv"
+t "upgrade.sh refuses a release no cell fits, before stopping anything" fails_with "no cell release in runtime/compatibility.tsv speaks the protocol of the hub of 9.9.9" \
+    env KODUS_RUNTIME_COMPAT_FILE="$TMP/compat.tsv" ./scripts/runtime/upgrade.sh --release 9.9.9 --no-backup
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -12,6 +12,10 @@
 #   --release <r>     the product release whose Runtime images to pin
 #                     (default: IMAGE_TAG of .env; `unreleased` for local builds)
 #   --check           resolve and validate only; start nothing
+#   --external-rabbitmq-ready  with an external RabbitMQ (USE_LOCAL_RABBITMQ=false):
+#                     the user kodus_runtime exists there with the permissions
+#                     of docs/runtime.md (RabbitMQ). Without it, the install
+#                     stops before starting anything and says what to create.
 #   --skip-license-check  go on without a license key that runs Kody Runtime
 #                     (for a key stored in the app that this script cannot
 #                     read: external Postgres). The API still refuses the
@@ -31,12 +35,13 @@ set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
-PROFILE='' RELEASE="${KODUS_RUNTIME_RELEASE:-}" CHECK_ONLY=0 GEN_ARGS=()
+PROFILE='' RELEASE="${KODUS_RUNTIME_RELEASE:-}" CHECK_ONLY=0 MQ_READY=0 GEN_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --cell-profile) PROFILE=${2:?}; shift 2 ;;
         --release) RELEASE=${2:?}; shift 2 ;;
         --check) CHECK_ONLY=1; shift ;;
+        --external-rabbitmq-ready) MQ_READY=1; shift ;;
         --skip-license-check) export KODUS_RUNTIME_SKIP_LICENSE_CHECK=1; shift ;;
         -h | --help) usage; exit 0 ;;
         --rotate-certs) GEN_ARGS+=("$1"); shift ;;
@@ -50,14 +55,17 @@ ENV_FILE="$RT_ROOT/.env"
 docker compose version >/dev/null 2>&1 || rt_die "the Runtime needs Docker Compose v2 (docker compose)"
 rt_license_require
 
-[ -n "$PROFILE" ] || PROFILE=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_CELL_PROFILE)
+# The last install's choices: compose.env, or the one uninstall.sh parked.
+PREVIOUS="$RT_STATE/compose.env"
+[ -f "$PREVIOUS" ] || PREVIOUS="$RT_STATE/compose.env.uninstalled"
+[ -n "$PROFILE" ] || PROFILE=$(rt_env_get "$PREVIOUS" KODUS_RUNTIME_CELL_PROFILE)
 case "$PROFILE" in
     docker-gvisor | docker-firecracker | kubernetes) ;;
     '') rt_die "--cell-profile is required: docker-gvisor, docker-firecracker or kubernetes (docs/runtime.md, Profiles)" ;;
     *) rt_die "unknown cell profile '$PROFILE': docker-gvisor, docker-firecracker or kubernetes" ;;
 esac
 
-[ -n "$RELEASE" ] || RELEASE=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_RELEASE)
+[ -n "$RELEASE" ] || RELEASE=$(rt_env_get "$PREVIOUS" KODUS_RUNTIME_RELEASE)
 [ -n "$RELEASE" ] || RELEASE=$(rt_env_get "$ENV_FILE" IMAGE_TAG)
 case "$RELEASE" in
     '' | latest) rt_die "pin the product release: IMAGE_TAG=<release> in .env, or --release (the Runtime images are pinned per release; 'latest' has no row in runtime/compatibility.tsv)" ;;
@@ -108,6 +116,7 @@ umask 077
     echo "KODUS_RUNTIME_OPENBAO_IMAGE=$OPENBAO_IMAGE"
 } >"$RT_STATE/compose.env"
 [ "$(id -u)" = 0 ] && chown 1000:1000 "$RT_STATE/compose.env"
+rm -f "$RT_STATE/compose.env.uninstalled"
 # The cell release that fits this hub, for cell-host.sh --bundle (once).
 conf="$RT_STATE/cell-host/cell-host.conf"
 grep -v '^KODUS_RUNTIME_CELL_RELEASE=' "$conf" >"$conf.new" || true
@@ -122,6 +131,11 @@ rt_ok "Configuration valid."
 # --- start ------------------------------------------------------------------
 use_local_db=$(rt_env_get "$ENV_FILE" USE_LOCAL_DB)
 use_local_mq=$(rt_env_get "$ENV_FILE" USE_LOCAL_RABBITMQ)
+# An external RabbitMQ needs its user before anything starts: the hub and the
+# runtime-worker would only crash-loop on it.
+if [ "${use_local_mq:-true}" = false ] && [ "$MQ_READY" = 0 ]; then
+    rt_die "external RabbitMQ: create the user kodus_runtime on vhost '$(rt_url_part "$(rt_env_get "$ENV_FILE" API_RABBITMQ_URI)" path)' with the password RUNTIME_MQ_PASSWORD of $RT_STATE/secrets.env and the permissions in docs/runtime.md (RabbitMQ), then re-run with --external-rabbitmq-ready. Nothing was started."
+fi
 docker network create shared-network >/dev/null 2>&1 || true
 docker network create monitoring-network >/dev/null 2>&1 || true
 docker network create kodus-backend-services >/dev/null 2>&1 || true
@@ -142,9 +156,9 @@ Q='workflow\.jobs\.runtime_(run|control)\.queue'
 # checks write access to a queue's x-dead-letter-exchange at every declare.
 D='workflow\.exchange\.runtime_retry|workflow\.exchange\.dlx'
 if [ "${use_local_mq:-true}" = false ]; then
-    rt_warn "external RabbitMQ: create user kodus_runtime on vhost '$VHOST' with the password RUNTIME_MQ_PASSWORD of $RT_STATE/secrets.env and the permissions in docs/runtime.md (RabbitMQ), then re-run."
+    rt_info "external RabbitMQ: kodus_runtime is yours to keep (--external-rabbitmq-ready)."
 else
-    if ! rt_compose exec -T rabbitmq rabbitmqctl -q list_users | grep -qw kodus_runtime; then
+    if ! rt_compose exec -T rabbitmq rabbitmqctl -q list_users | grep -w kodus_runtime >/dev/null; then
         # The password goes in on stdin, never on this host's command line.
         # shellcheck disable=SC2016 # expanded by the container's shell
         printf '%s\n' "$MQ_PW" | rt_compose exec -T rabbitmq sh -c 'IFS= read -r pw && exec rabbitmqctl -q add_user kodus_runtime "$pw"' >/dev/null

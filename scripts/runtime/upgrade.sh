@@ -37,7 +37,8 @@ OLD=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_RELEASE)
 [ -n "$OLD" ] || rt_die "no Runtime install in $RT_STATE"
 rt_license_require
 # Fails now, before anything stops, when the release has no row or no image.
-rt_cell_release_for "$RELEASE" >/dev/null
+[ -n "$(rt_cell_release_for "$RELEASE")" ] ||
+    rt_die "no cell release in runtime/compatibility.tsv speaks the protocol of the hub of $RELEASE"
 rt_image "$RELEASE" hub >/dev/null
 rt_image "$RELEASE" worker >/dev/null
 

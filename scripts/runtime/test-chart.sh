@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 for c in helm kubeconform python3; do command -v "$c" >/dev/null || { echo "$c is required" >&2; exit 2; }; done
-helm plugin list | grep -q '^unittest' || { echo "the helm-unittest plugin is required (helm plugin install https://github.com/helm-unittest/helm-unittest)" >&2; exit 2; }
+helm plugin list | grep '^unittest' >/dev/null || { echo "the helm-unittest plugin is required (helm plugin install https://github.com/helm-unittest/helm-unittest)" >&2; exit 2; }
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 fail=0

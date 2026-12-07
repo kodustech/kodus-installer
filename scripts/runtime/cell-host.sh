@@ -325,7 +325,7 @@ check_docker() {
 }
 
 runsc_registered() {
-    "$DOCKER" info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"runsc"'
+    "$DOCKER" info --format '{{json .Runtimes}}' 2>/dev/null | grep '"runsc"' >/dev/null
 }
 
 check_runsc() {
@@ -407,7 +407,7 @@ check_kvm() {
 check_cow_disks() {
     local fs dir
     if [ -n "$THIN_POOL" ]; then
-        if command -v lvs >/dev/null 2>&1 && lvs --noheadings -o lv_attr "$THIN_POOL" 2>/dev/null | grep -q '^ *t'; then
+        if command -v lvs >/dev/null 2>&1 && lvs --noheadings -o lv_attr "$THIN_POOL" 2>/dev/null | grep '^ *t' >/dev/null; then
             ok "LVM thin pool $THIN_POOL"
         else
             miss "LVM thin pool $THIN_POOL not found (lvs)"
@@ -416,7 +416,7 @@ check_cow_disks() {
     fi
     fs=$(workdir_fs)
     dir=$(existing_parent "$WORKDIR")
-    if [ "$fs" = xfs ] && command -v xfs_info >/dev/null 2>&1 && xfs_info "$dir" 2>/dev/null | grep -q 'reflink=1'; then
+    if [ "$fs" = xfs ] && command -v xfs_info >/dev/null 2>&1 && xfs_info "$dir" 2>/dev/null | grep 'reflink=1' >/dev/null; then
         ok "$WORKDIR_R on XFS with reflink"
     else
         miss "copy-on-write disks need XFS with reflink=1 under $WORKDIR_R (it is on $fs) or an LVM thin pool (--thin-pool vg/pool)"
@@ -802,7 +802,7 @@ check_bundle_index() {
     now=$(rb_now)
     [ "$now" -lt "$(rb_epoch "$expires")" ] || rt_die "bundle refused: its release index expired $expires: ask for a bundle with the current release index"
     [ "$(rb_epoch "$issued")" -le $((now + 300)) ] || rt_die "bundle refused: its release index is issued $issued, in the future: check this host's clock"
-    ! printf '%s\n' "$RB_REVOKED" | grep -qx "$RB_KEY" || rt_die "bundle refused: signed with key $RB_KEY, which its release index revokes"
+    ! printf '%s\n' "$RB_REVOKED" | grep -x "$RB_KEY" >/dev/null || rt_die "bundle refused: signed with key $RB_KEY, which its release index revokes"
     if v=$(rb_semver "$RB_RELEASE") && l=$(rb_semver "$latest"); then
         [ "$v" = "$l" ] || ver_ge "$l" "$v" || rt_die "bundle refused: release $RB_RELEASE is newer than the release index's latest ($latest)"
         if m=$(rb_semver "$minimum"); then
@@ -818,7 +818,7 @@ check_bundle_index() {
         if [ -n "$had" ] && [ "$(rb_epoch "$issued")" -lt "$(rb_epoch "$had")" ]; then
             rt_die "bundle refused: its release index (issued $issued) is older than the one this host accepted ($had)"
         fi
-        ! sed -n '/"revokedKeys"/,/]/p' "$st" | grep -o '[0-9a-f]\{16\}' | grep -qx "$RB_KEY" ||
+        ! sed -n '/"revokedKeys"/,/]/p' "$st" | grep -o '[0-9a-f]\{16\}' | grep -x "$RB_KEY" >/dev/null ||
             rt_die "bundle refused: signed with key $RB_KEY, which this host has seen revoked"
     fi
 }

@@ -101,8 +101,8 @@ ev_host=${EVIDENCE_URL#*://}
 ev_host=${ev_host%%/*}
 ev_host=${ev_host%:*}
 case "$EVIDENCE_URL" in
-    https://*) printf '%s' "$ev_host" | grep -Eq '^[0-9.]+$|:' && ev_ok=0 || ev_ok=1 ;;
-    http://*) printf '%s' "$ev_host" | grep -Eq '^(localhost|127\.0\.0\.1|[A-Za-z0-9-]+)$' && ev_ok=1 || ev_ok=0 ;;
+    https://*) printf '%s' "$ev_host" | grep -E '^[0-9.]+$|:' >/dev/null && ev_ok=0 || ev_ok=1 ;;
+    http://*) printf '%s' "$ev_host" | grep -E '^(localhost|127\.0\.0\.1|[A-Za-z0-9-]+)$' >/dev/null && ev_ok=1 || ev_ok=0 ;;
 esac
 [ "$ev_ok" = 1 ] || rt_die "--evidence-url $EVIDENCE_URL: the runtime-worker takes https://<DNS name> or http://<one-label name> only, never an IP (cells upload there). The default, http://<hub-host>:3420, works only for a one-label hub host: pass --evidence-url https://<name behind your TLS proxy>"
 case "$GIT_API" in https://*) ;; *) rt_die "--git-api must be an https URL" ;; esac
@@ -181,7 +181,7 @@ leaf() {
     printf '%s' "$want" >"$dir/.$name.names"
 }
 san_of() { # san_of HOST: DNS: or IP: entry
-    if printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+){3}$|:'; then printf 'IP:%s' "$1"; else printf 'DNS:%s' "$1"; fi
+    if printf '%s' "$1" | grep -E '^[0-9]+(\.[0-9]+){3}$|:' >/dev/null; then printf 'IP:%s' "$1"; else printf 'DNS:%s' "$1"; fi
 }
 
 P="$RT_STATE/pki"
@@ -202,7 +202,7 @@ cp "$OBCA/tls.key" "$OB/tls.key"
 # --- policies ---------------------------------------------------------------
 cp "$RT_DATA/openbao/policies/kodus-runtime-api.hcl" "$RT_STATE/openbao/policies/"
 if [ -n "$INJECTOR_ORG" ]; then
-    printf '%s' "$INJECTOR_ORG" | grep -Eq '^[A-Za-z0-9-]{1,64}$' || rt_die "--injector-org must be an organization id"
+    printf '%s' "$INJECTOR_ORG" | grep -E '^[A-Za-z0-9-]{1,64}$' >/dev/null || rt_die "--injector-org must be an organization id"
     sed "s|runtime-kv/data/orgs/+/secrets/+|runtime-kv/data/orgs/$INJECTOR_ORG/secrets/+|" \
         "$RT_DATA/openbao/policies/kodus-runtime-injector.hcl" >"$RT_STATE/openbao/policies/kodus-runtime-injector.hcl"
 else

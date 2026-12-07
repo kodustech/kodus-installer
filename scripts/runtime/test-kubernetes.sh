@@ -320,7 +320,7 @@ step "a sandbox claim on the cell: scripts/runtime/smoke-sandbox.js in the runti
             id=$(docker exec "$NODE" crictl pods --name "${p#pod/}" -q 2>/dev/null | head -1)
             printf '%s class=%s handler=%s kernel=%s\n' "$p" \
                 "$(k -n "$SBX_NS" get "$p" -o jsonpath='{.spec.runtimeClassName}')" \
-                "$(docker exec "$NODE" crictl inspectp "$id" 2>/dev/null | grep -m1 '"runtimeHandler"' | tr -d ' ",' | cut -d: -f2)" \
+                "$(docker exec "$NODE" crictl inspectp "$id" 2>/dev/null | grep '"runtimeHandler"' | awk 'NR == 1' | tr -d ' ",' | cut -d: -f2)" \
                 "$(k -n "$SBX_NS" exec "$p" -c sandbox -- uname -r 2>/dev/null)" >>"$WORK/claim-pods.txt"
         fi
     done
@@ -332,7 +332,7 @@ sleep 2
 kill "$WATCH" 2>/dev/null || true
 cat "$WORK/claim-pods.txt"
 grep -q 'class=gvisor handler=runsc kernel=.*gvisor' "$WORK/claim-pods.txt" || { echo "FAILED the sandbox pod did not run under runsc"; exit 1; }
-k -n "$CELL_NS" logs "$CELL" -c egress 2>/dev/null | grep -m2 'example.com' || true
+k -n "$CELL_NS" logs "$CELL" -c egress 2>/dev/null | grep 'example.com' | awk 'NR <= 2' || true
 
 step "helm uninstall leaves nothing"
 helm uninstall "$RELEASE" -n "$NS" --wait --timeout 300s

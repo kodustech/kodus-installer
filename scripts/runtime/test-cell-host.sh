@@ -74,7 +74,7 @@ fails_with() { # the command exits non-zero and its output holds every TEXT
     local out rc=0
     out=$("${@:2}" 2>&1) || rc=$?
     [ "$rc" != 0 ] || { echo "exit 0, expected a failure"; printf '%s\n' "$out"; return 1; }
-    printf '%s\n' "$out" | grep -qF -- "$1" || { printf 'no "%s" in:\n%s\n' "$1" "$out"; return 1; }
+    printf '%s\n' "$out" | grep -F -- "$1" >/dev/null || { printf 'no "%s" in:\n%s\n' "$1" "$out"; return 1; }
 }
 has() { grep -qF -- "$1" "$2" || { echo "no \"$1\" in $2"; cat "$2"; return 1; }; }
 

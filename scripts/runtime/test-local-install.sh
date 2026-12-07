@@ -44,7 +44,7 @@ if [ "${1:-}" != --inside ]; then
     command -v orb >/dev/null || { echo "OrbStack (orb) is required" >&2; exit 2; }
     WORK="$ROOT/runtime/state/test-local"
     mkdir -p "$WORK/cellbin"
-    if ! orb list 2>/dev/null | awk '{print $1}' | grep -qx "$MACHINE"; then
+    if ! orb list 2>/dev/null | awk '{print $1}' | grep -x "$MACHINE" >/dev/null; then
         orb create ubuntu:noble "$MACHINE"
     fi
     case "$(orb -m "$MACHINE" uname -m)" in
