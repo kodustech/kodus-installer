@@ -13,7 +13,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/kodus-doctor-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/bin" "$WORK/install/scripts"
-cp "$ROOT/scripts/doctor.sh" "$ROOT/scripts/doctor-lib.sh" "$WORK/install/scripts/"
+cp "$ROOT/scripts/doctor.sh" "$ROOT/scripts/doctor-lib.sh" "$ROOT/scripts/license-lib.sh" "$WORK/install/scripts/"
 # The env schema check has its own tests; here it must not depend on the host.
 printf '#!/usr/bin/env bash\nexit "${STUB_VALIDATE_ENV_RC:-0}"\n' > "$WORK/install/scripts/validate-env.sh"
 chmod +x "$WORK/install/scripts/"*.sh
@@ -63,6 +63,8 @@ case "$1" in
         [ "${STUB_PG_DOWN:-}" = "1" ] && exit 1
         case "$*" in
           *pg_isready*) exit 0 ;;
+          *'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAX -F'*)
+            cat >/dev/null; [ -n "${STUB_DB_LICENSE:-}" ] && printf '%s\n' "$STUB_DB_LICENSE"; exit 0 ;;
           *COUNT*) echo 5 ;;
           *) echo 1 ;;
         esac ;;
@@ -197,6 +199,28 @@ cp "$WORK/env.orig" "$WORK/install/.env"
 EXTRA_NEEDLES=("Service rabbitmq is not running.")
 ABSENT_NEEDLES=("Skipping RabbitMQ check" "(external RabbitMQ)")
 check "bundled RabbitMQ stopped: no repeated or mislabelled lines" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK" STUB_RABBIT_DOWN=1
+
+# Kody Runtime license (scripts/license-lib.sh): synthetic, unsigned keys.
+b64url() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+jwt() { printf '%s.%s.c2ln' "$(b64url '{"alg":"EdDSA"}')" "$(b64url "$1")"; }
+K_RT=$(jwt '{"plan":"enterprise","features":["kody-runtime"],"exp":4102444800}')
+K_ALL=$(jwt '{"plan":"enterprise","features":["all"],"exp":4102444800}')
+K_OLD=$(jwt '{"plan":"enterprise","features":["kody-runtime"],"exp":946684800}')
+EXTRA_NEEDLES=("i Kody Runtime (paid add-on) is not licensed: no license key is set.")
+check "no license key: an i line, verdict unchanged" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK"
+printf 'KODUS_LICENSE_KEY=%s\n' "$K_ALL" >> "$WORK/install/.env"
+EXTRA_NEEDLES=("KODUS_LICENSE_KEY in .env does not grant kody-runtime (features: all")
+ABSENT_NEEDLES=("$K_ALL")
+check "key with [all]: not licensed, key never shown" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK"
+EXTRA_NEEDLES=("Kody Runtime license: key stored in the app for organization 0000aaaa grants kody-runtime (plan enterprise, expires 2100-01-01).")
+ABSENT_NEEDLES=("$K_RT")
+check "key stored in the app grants it: listed with --verbose, key never shown" 0 "Reviews: OK" DOCTOR_TEST_VERBOSE=1 STUB_APP_TSV="$APP_OK" "STUB_DB_LICENSE=0000aaaa|$K_RT"
+mkdir -p "$WORK/install/runtime/state" && : > "$WORK/install/runtime/state/compose.env"
+EXTRA_NEEDLES=("? Kody Runtime is installed, but no license key grants kody-runtime: KODUS_LICENSE_KEY in .env does not grant" "key stored in the app for organization 0000bbbb expired on 2000-01-01" "Fix: Install a license key that lists kody-runtime")
+ABSENT_NEEDLES=("$K_ALL" "$K_OLD")
+check "Runtime installed without a granting key: a ? line" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK" "STUB_DB_LICENSE=0000bbbb|$K_OLD"
+rm -rf "$WORK/install/runtime"
+cp "$WORK/env.orig" "$WORK/install/.env"
 
 # Problems before the passing summary, worst first.
 out=$(run STUB_APP_TSV="$APP_FAIL" "STUB_CONSUMER_TIMEOUT={ok,1800000}")

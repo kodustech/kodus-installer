@@ -33,6 +33,36 @@ flowchart LR
     browser["browser"] -->|"signed evidence URLs :3420"| rw
 ```
 
+## License
+
+Kody Runtime is a paid add-on. It needs a Kodus license key whose `features` list `kody-runtime` and that has not
+expired; no plan and no catch-all `all` includes it. Ask Kodus for a key with `kody-runtime`, then install it where the
+product reads it: `KODUS_LICENSE_KEY` in `.env` (Helm: the API's environment), or **Settings > License** in the app.
+
+The installer does not start any Runtime component without such a key:
+
+| Path | What happens without a granting key |
+|---|---|
+| `scripts/runtime/install.sh` (and `--check`) | Refuses before generating or starting anything, and says why: no key, a key that does not list `kody-runtime` (with the features it lists), an expired key (with the date), or a key it cannot read |
+| `scripts/runtime/upgrade.sh` | Refuses before stopping anything |
+| `scripts/runtime/compose.sh up`, `start`, `restart`, `create` | Refuse; other commands (`ps`, `logs`, `config`, `down`) work |
+| `charts/kodus-runtime` | The render fails (`templates/license.yaml`): nothing is installed |
+| Cell hosts | A cell registers only with a token the API mints, and the API mints none for an unlicensed organization (`cell-token.sh` says so on its 404) |
+
+It reads `KODUS_LICENSE_KEY` of `.env` and, with the bundled Postgres, the keys stored in the app (one per
+organization; any one that grants is enough). It decodes the key's payload and does not verify its signature: the API
+does, and the API is the real gate (an organization whose license does not grant `kody-runtime` gets 404 on every
+Runtime route and cannot create a cell registration token). The key is never printed; the messages name where it was
+found, its plan, its expiry and its features.
+
+`--skip-license-check` (`install.sh`, `upgrade.sh`; `KODUS_RUNTIME_SKIP_LICENSE_CHECK=1` for `compose.sh`) and
+`license.skipCheck=true` (the chart) go on without the check, for a key the installer cannot read: stored in the app
+with an external Postgres, or a chart rendered without cluster access (`helm template`, a GitOps controller) from
+`license.existingSecret`. The API still refuses the Runtime to an organization whose license does not grant it.
+
+`scripts/doctor.sh` (and `doctor-k8s.sh`, for the API's `KODUS_LICENSE_KEY`) reports whether a key grants
+`kody-runtime` and until when; a Runtime installed without one is a `?` line.
+
 ## Status: images that do not exist yet
 
 No product release carries the Runtime yet and no cell release has run, so **no registry holds these images**
@@ -136,7 +166,8 @@ microVM kit.
 
 ### 1. Control plane
 
-On the Kodus host, from this repository, after `scripts/install.sh` brought Kodus up:
+On the Kodus host, from this repository, after `scripts/install.sh` brought Kodus up and a license key that grants
+`kody-runtime` is installed ([License](#license)):
 
 ```bash
 sudo scripts/runtime/install.sh --cell-profile docker-gvisor --hub-host runtime.example.com \
@@ -157,7 +188,7 @@ sudo scripts/runtime/install.sh --cell-profile docker-gvisor --hub-host runtime.
 - `--sandbox-provider runtime`: sends the review's code sandbox to the cell (`SANDBOX_PROVIDER=runtime` for the API and
   the worker). Leave it for after the smoke check; until then `.env`'s choice stays.
 
-What it does, in this order: pins the images for the release (`runtime/compatibility.tsv`, `runtime/images.lock`),
+What it does, in this order: checks the license ([License](#license)), pins the images for the release (`runtime/compatibility.tsv`, `runtime/images.lock`),
 generates the secrets and certificates (`scripts/runtime/generate.sh`), creates the Postgres roles and databases
 (`runtime-init`), the RabbitMQ user `kodus_runtime`, starts OpenBao, the hub (which applies the Runtime migrations),
 recreates the API and the worker with the Runtime env (the API applies the product migrations), applies the read
@@ -405,7 +436,8 @@ What it installs:
   `services.api.extraVolumes` / `extraVolumeMounts`.
 
 ```bash
-helm install kodus-runtime charts/kodus-runtime -n kodus \
+kubectl -n kodus create secret generic kodus-license --from-file=KODUS_LICENSE_KEY=license.key   # or the Secret the API reads it from
+helm install kodus-runtime charts/kodus-runtime -n kodus --set license.existingSecret=kodus-license \
   --set images.hub=<registry>/kodus-runtime-hub@sha256:<digest> --set images.worker=<...> \
   --set images.cell=<...> --set images.sandbox=<...> \
   --set postgres.host=kodus-postgres --set postgres.admin.existingSecret=<secret with username/password> \
@@ -413,6 +445,10 @@ helm install kodus-runtime charts/kodus-runtime -n kodus \
   --set controlPlane.releaseVersion=<release> --set cell.registration.token=<kcr_ token>
 kubectl -n kodus-runtime-cell logs deploy/kodus-runtime-cell -c cell | grep -E 'k8s.preflight|cell.start'
 ```
+
+The chart renders only with a license key that grants `kody-runtime` ([License](#license)): `license.key`, or
+`license.existingSecret` (key `license.secretKey`, default `KODUS_LICENSE_KEY`), read with `lookup` at install and
+upgrade.
 
 Kody Runtime shows only for organizations on the `alpha` release track: once the owner has signed up,
 `helm upgrade ... --set 'controlPlane.alphaOrganizations={<organization id>}'` (or `{all}`) runs a Job that puts them
@@ -465,6 +501,10 @@ hosts` of `runtime_secrets`; `openbao` owns `kodus_openbao`. On an external Post
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `install.sh`: `not licensed for Kody Runtime` | No license key of this install lists `kody-runtime`, or it expired; the lines above name each key found | A key with `kody-runtime` in `KODUS_LICENSE_KEY` of `.env` or Settings > License ([License](#license)) |
+| `install.sh` refuses, but the key is in Settings > License and Postgres is external | The installer reads stored keys from the bundled Postgres only | The same key in `KODUS_LICENSE_KEY` of `.env`, or `--skip-license-check` |
+| `helm install`: `Kody Runtime is a paid add-on: the license key in ...` | `license.key` or `license.existingSecret` missing, without `kody-runtime`, or expired | Pass a key that grants it; under `helm template` or GitOps, `license.key` or `license.skipCheck=true` |
+| `cell-token.sh`: `the API answered 404` | The organization is not licensed for `kody-runtime`, or not on the `alpha` track | Install the key; `release-track.sh --org <id> --track alpha` |
 | `install.sh`: the 'hub' image … is not published | No Runtime release yet | [Local builds](#pointing-at-local-builds-meanwhile) |
 | `install.sh`: pin the product release | `IMAGE_TAG=latest` | Set a release listed in `runtime/compatibility.tsv` |
 | `runtime-hub` restarting: `refused in the production image` | A dev switch reached the production image | Remove it; the hub takes no `RUNTIME_DEV_*` or plaintext mode |

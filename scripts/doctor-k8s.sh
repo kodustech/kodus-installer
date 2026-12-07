@@ -22,6 +22,8 @@ PASS=0; WARN=0; FAIL=0
 
 # shellcheck source=scripts/doctor-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/doctor-lib.sh"
+# shellcheck source=scripts/license-lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/license-lib.sh"
 
 # Each check also records a result for the report (scripts/doctor-lib.sh);
 # the lines echoed here only reach the terminal with --verbose.
@@ -376,6 +378,20 @@ else
   doctor_add unknown broker.consumer_timeout "" \
     "Could not check the message queue's job time limit (external RabbitMQ)." \
     "" "Make sure consumer_timeout is at least 7200000 (2 hours) on your broker."
+fi
+
+# --- Kody Runtime license (scripts/license-lib.sh) ---
+# KODUS_LICENSE_KEY as the api sees it, read in the pod and never printed. A
+# key stored in the app (Settings > License) is not read from here.
+section "Kody Runtime license"
+if $K get deploy "${RELEASE}-api" >/dev/null 2>&1; then
+  if kodus_license_read "$($K exec "deploy/${RELEASE}-api" -- printenv KODUS_LICENSE_KEY 2>/dev/null)"; then
+    ok "Kody Runtime license: KODUS_LICENSE_KEY of ${RELEASE}-api $(kodus_license_describe)."
+  else
+    doctor_add info runtime.license "" \
+      "Kody Runtime (paid add-on) is not licensed: KODUS_LICENSE_KEY of ${RELEASE}-api $(kodus_license_describe). A key stored in the app is not read here." \
+      "" "To use it, get a license key that lists kody-runtime (docs/runtime.md, License); charts/kodus-runtime refuses to render without one."
+  fi
 fi
 
 # --- Reviews (checks run by the API itself, kodus-ai #1987) ---

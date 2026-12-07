@@ -138,6 +138,8 @@ validate_webhook_url() {
 DOCTOR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=scripts/doctor-lib.sh
 . "$DOCTOR_SCRIPT_DIR/doctor-lib.sh"
+# shellcheck source=scripts/license-lib.sh
+. "$DOCTOR_SCRIPT_DIR/license-lib.sh"
 
 for arg in "$@"; do
     case "$arg" in
@@ -648,6 +650,39 @@ else
     doctor_add unknown broker.consumer_timeout "" \
         "Could not check the message queue's job time limit (external RabbitMQ)." \
         "" "Make sure consumer_timeout is at least 7200000 (2 hours) on your broker."
+fi
+
+section "Kody Runtime license"
+
+# Whether a license key of this install grants the paid kody-runtime feature,
+# and until when (scripts/license-lib.sh). The keys are read, never printed:
+# KODUS_LICENSE_KEY of .env, and the keys stored in the app (bundled Postgres).
+license_db_keys=""
+if [ "$use_local_db" = "true" ] && [ -n "$postgres_id" ]; then
+    # shellcheck disable=SC2016 # expanded by the container's shell
+    license_db_keys=$(printf '%s\n' "$KODUS_LICENSE_DB_SQL" | $DOCKER_COMPOSE exec -T db_kodus_postgres \
+        sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAX -F "|" -v ON_ERROR_STOP=1' 2>/dev/null) || license_db_keys=""
+fi
+license_rc=0
+license_report=$(kodus_license_scan .env "$license_db_keys") || license_rc=$?
+license_lines=$(printf '%s\n' "$license_report" | awk -F'|' 'NF >= 3 { printf "%s%s %s", sep, $2, $3; sep = "; " }')
+license_external=""
+[ "$use_local_db" = "true" ] || license_external=" Keys stored in the app are not read with an external Postgres."
+if [ "$license_rc" = 0 ]; then
+    license_granted=$(printf '%s\n' "$license_report" | awk -F'|' '$1 == "granted" { print $2 " " $3; exit }')
+    echo "Kody Runtime license: ${license_granted}."
+    doctor_add ok runtime.license "" "Kody Runtime license: ${license_granted}."
+elif [ -f runtime/state/compose.env ]; then
+    echo "Kody Runtime is installed, but no license key grants kody-runtime: ${license_lines:-no license key}."
+    doctor_add unknown runtime.license "" \
+        "Kody Runtime is installed, but no license key grants kody-runtime: ${license_lines:-no license key is set}.${license_external}" \
+        "Organizations get 404 on the Runtime and no cell can register; scripts/runtime/install.sh and compose.sh up refuse to start it." \
+        "Install a license key that lists kody-runtime (KODUS_LICENSE_KEY in .env, or Settings > License), or remove the Runtime (scripts/runtime/uninstall.sh)."
+else
+    echo "Kody Runtime (paid add-on) is not licensed: ${license_lines:-no license key is set}."
+    doctor_add info runtime.license "" \
+        "Kody Runtime (paid add-on) is not licensed: ${license_lines:-no license key is set}.${license_external}" \
+        "" "To use it, get a license key that lists kody-runtime (docs/runtime.md, License)."
 fi
 
 section "Reviews"
