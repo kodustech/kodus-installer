@@ -198,5 +198,29 @@ t "threat: runtime-init gets every secret of .env (env_file: .env)" sh -c '
     jq -e "[.services[\"runtime-init\"].environment | keys[] | select(test(\"^(API_PG_DB_(HOST|PORT|USERNAME|PASSWORD|DATABASE)|RUNTIME_INIT_[A-Z_]+|RUNTIME_(PG|READER_PG|SECRETS_READER_PG|OPENBAO_PG)_PASSWORD)$\") | not)] == []" "$1/config.json" >/dev/null &&
     jq -e ".services[\"runtime-init\"].environment | has(\"API_PG_DB_PASSWORD\") and has(\"API_PG_DB_HOST\")" "$1/config.json" >/dev/null' _ "$TMP"
 
+# --- db-init.sh: passwords through psql's environment, never its argv ---------
+mkdir -p "$TMP/stubbin"
+cat >"$TMP/stubbin/psql" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$TMP/psql-argv.log"
+case " \$* " in *" -f - "*) cat >>"$TMP/psql-stdin.log" ;; esac
+exit 0
+EOF
+printf '#!/bin/sh\nexit 0\n' >"$TMP/stubbin/pg_isready"
+chmod 755 "$TMP/stubbin/psql" "$TMP/stubbin/pg_isready"
+dbinit_roles() {
+    env PATH="$TMP/stubbin:$PATH" RUNTIME_INIT_MODE=roles API_PG_DB_HOST=db API_PG_DB_USERNAME=admin \
+        API_PG_DB_PASSWORD=admin-pw-LEAK0 API_PG_DB_DATABASE=kodus_db RUNTIME_PG_PASSWORD=rt-pw-LEAK1 \
+        RUNTIME_READER_PG_PASSWORD=reader-pw-LEAK2 RUNTIME_SECRETS_READER_PG_PASSWORD=secrets-pw-LEAK3 \
+        RUNTIME_OPENBAO_PG_PASSWORD=openbao-pw-LEAK4 bash scripts/runtime/db-init.sh </dev/null
+}
+dbinit_roles >"$TMP/dbinit.log" 2>&1 || cat "$TMP/dbinit.log"
+t "threat: a Runtime role's password is on psql's command line (visible in ps)" sh -c '
+    [ -s "$0/psql-argv.log" ] && ! grep -n "LEAK" "$0/psql-argv.log"' "$TMP"
+t "  ... psql reads each password with \\getenv" sh -c '
+    for v in "pw_runtime RUNTIME_PG_PASSWORD" "pw_reader RUNTIME_READER_PG_PASSWORD" "pw_secrets RUNTIME_SECRETS_READER_PG_PASSWORD" "pw RUNTIME_OPENBAO_PG_PASSWORD"; do
+        grep -Fx "\\getenv $v" "$0/psql-stdin.log" >/dev/null || { echo "no \\getenv $v"; cat "$0/psql-stdin.log"; exit 1; }
+    done' "$TMP"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

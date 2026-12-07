@@ -49,9 +49,19 @@ runtime_db() {
 case "${RUNTIME_INIT_MODE:-roles}" in
     roles)
         : "${RUNTIME_PG_PASSWORD:?}" "${RUNTIME_READER_PG_PASSWORD:?}" "${RUNTIME_SECRETS_READER_PG_PASSWORD:?}" "${RUNTIME_OPENBAO_PG_PASSWORD:?}"
-        psql_q -d postgres -v pw_runtime="$RUNTIME_PG_PASSWORD" -v pw_reader="$RUNTIME_READER_PG_PASSWORD" \
-            -v pw_secrets="$RUNTIME_SECRETS_READER_PG_PASSWORD" -v product_db="$API_PG_DB_DATABASE" -f "$SQL/runtime-roles.sql"
-        psql_q -d postgres -v pw="$RUNTIME_OPENBAO_PG_PASSWORD" -f "$SQL/openbao-database.sql"
+        # The passwords reach psql through its environment (\getenv, psql 15+),
+        # never its command line, which any process on the host can read (ps).
+        # The SQL files are vendored as is (they take :'pw...' variables).
+        psql_q -d postgres -v product_db="$API_PG_DB_DATABASE" -f - <<'SQL'
+\getenv pw_runtime RUNTIME_PG_PASSWORD
+\getenv pw_reader RUNTIME_READER_PG_PASSWORD
+\getenv pw_secrets RUNTIME_SECRETS_READER_PG_PASSWORD
+\i /runtime/sql/runtime-roles.sql
+SQL
+        psql_q -d postgres -f - <<'SQL'
+\getenv pw RUNTIME_OPENBAO_PG_PASSWORD
+\i /runtime/sql/openbao-database.sql
+SQL
         if [ -d /data/runtime-evidence ]; then
             chown 1000:1000 /data/runtime-evidence
         fi
