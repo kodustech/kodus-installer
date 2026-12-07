@@ -699,6 +699,20 @@ test_uninstall_purge_honours_a_custom_workdir() {
     [ ! -e "$ETC" ]
 }
 
+# Finding: uninstall --purge ran rm -rf on --workdir, whatever else it held:
+# a --workdir /srv or /data took the customer's files with it.
+test_uninstall_purge_keeps_a_workdir_the_cell_did_not_create() {
+    new_host
+    mkdir -p "$H/root/srv/data"
+    printf 'theirs\n' >"$H/root/srv/data/customer.db"
+    installed --workdir /srv/data
+    test -d "$H/root/srv/data/work"
+    uninstall_now --purge >"$H/out" 2>&1
+    [ -f "$H/root/srv/data/customer.db" ] || { echo "the customer's file was removed"; cat "$H/out"; return 1; }
+    [ ! -e "$H/root/srv/data/work" ] && [ ! -e "$H/root/srv/data/state" ] && [ ! -e "$H/root/srv/data/mirror-cache" ] ||
+        { echo "the cell's directories were kept"; ls -la "$H/root/srv/data"; return 1; }
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     # A test removes the host it made; a child step (child) leaves it.

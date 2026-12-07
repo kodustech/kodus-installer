@@ -437,7 +437,9 @@ drop the database `kodus_openbao` (its org secrets are lost: the organizations e
 - Cell host: `sudo scripts/runtime/cell-host.sh uninstall --purge` removes what `install` put there and nothing else:
   the units, the cell's containers, networks and volumes (`kodus-cell-enforcers` included), the images `install` pulled
   or built (listed in `/etc/kodus/cell/installed`; an image the host had before stays), `/etc/kodus/cell`,
-  `/opt/kodus-cell` and the work directory the cell ran with (`--workdir`, read from `cell.env`). `--remove-runsc` also
+  `/opt/kodus-cell` and the cell's `work/`, `state/` and `mirror-cache/` in the work directory it ran with (`--workdir`,
+  read from `cell.env`); the work directory itself only when `install` created it and nothing else is left in it.
+  `--remove-runsc` also
   unregisters gVisor and removes `runsc`, its shim and `gvisor-bin/`, only when `install` installed them; a `runsc` the
   host had before stays. Without `--purge` the identity, the config, the releases, the work directory and the images
   stay. Then revoke the cell in Kodus: `POST /runtime/cells/<cell id>/revoke` as the org owner.

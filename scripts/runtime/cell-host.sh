@@ -1020,6 +1020,12 @@ EOF
 apply_release_config() {
     local d=$1 u
     umask 077
+    # Recorded so that uninstall --purge removes the directory itself only
+    # when the cell made it: a --workdir can name a directory with other data.
+    if [ ! -e "$WORKDIR" ] && [ ! -L "$WORKDIR" ]; then
+        mkdir -p "$WORKDIR"
+        manifest_add "workdir $WORKDIR_R"
+    fi
     mkdir -p "$ETC" "$UNITS" "$WORKDIR/work" "$WORKDIR/state" "$WORKDIR/mirror-cache"
     chmod 700 "$WORKDIR/mirror-cache"
     [ ! -s "$d/cell.yaml" ] || cp "$d/cell.yaml" "$ETC/cell.yaml"
@@ -1299,14 +1305,21 @@ cmd_uninstall() {
     local images runsc_mine=0
     images=$(manifest_images)
     manifest_has runsc && runsc_mine=1
+    local workdir_mine=0
+    manifest_has "workdir $WORKDIR_R" && workdir_mine=1
     local u
     for u in $UNIT_NAMES; do run rm -f "$UNITS/$u"; done
     run "$SYSTEMCTL" daemon-reload
     if [ "$PURGE" = 1 ]; then
         local i
         for i in $images; do run "$DOCKER" rmi "$i" >/dev/null 2>&1 || true; done
-        run rm -rf "$ETC" "$OPT" "$WORKDIR" "$REAPER_ENV"
-        rt_info "Removed $ETC_R, $OPT_R, $WORKDIR_R."
+        # Only what the cell keeps in --workdir; the directory itself only if
+        # install created it and nothing else is left in it.
+        run rm -rf "$ETC" "$OPT" "$WORKDIR/work" "$WORKDIR/state" "$WORKDIR/mirror-cache" "$REAPER_ENV"
+        if [ "$workdir_mine" = 1 ]; then
+            run rmdir "$WORKDIR" 2>/dev/null || rt_warn "kept $WORKDIR_R: it holds files the cell did not put there"
+        fi
+        rt_info "Removed $ETC_R, $OPT_R and the cell's work/, state/ and mirror-cache/ in $WORKDIR_R."
     else
         rt_info "Kept $ETC_R (identity), $OPT_R and $WORKDIR_R; --purge removes them."
     fi
