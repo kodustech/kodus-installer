@@ -224,8 +224,14 @@ settings_defaults() {
     # kodus-cell.slice: the cell's units together never take more than the
     # cell may commit, three quarters of the CPUs, or 4096 tasks.
     if [ -z "$SLICE_MEMORY_MAX_MB" ]; then
-        SLICE_MEMORY_MAX_MB=${MEMORY_ALLOCATABLE_MB:-$(($(meminfo_mb MemTotal) - MEMORY_RESERVE_MB))}
-        [ "$SLICE_MEMORY_MAX_MB" -gt 0 ] || SLICE_MEMORY_MAX_MB=$MIN_CLAIM_MB
+        local mem_total
+        mem_total=$(meminfo_mb MemTotal)
+        SLICE_MEMORY_MAX_MB=${MEMORY_ALLOCATABLE_MB:-$((mem_total - MEMORY_RESERVE_MB))}
+        # Never above the host's memory, and no invented limit when nothing
+        # is left for the cell.
+        [ "$SLICE_MEMORY_MAX_MB" -le "$mem_total" ] || SLICE_MEMORY_MAX_MB=$mem_total
+        [ "$SLICE_MEMORY_MAX_MB" -gt 0 ] ||
+            rt_die "nothing on this host for the cell: MemTotal ${mem_total} MB less a ${MEMORY_RESERVE_MB} MB reserve for this host's other apps and the cell. FIX: free memory on this host or add more; on a host of its own only, a smaller --memory-reserve-mb"
     fi
     [ -n "$SLICE_CPU_QUOTA" ] || SLICE_CPU_QUOTA=$(($(host_cpus) * 75))
     SLICE_TASKS_MAX=${SLICE_TASKS_MAX:-4096}

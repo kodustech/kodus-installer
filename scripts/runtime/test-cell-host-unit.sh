@@ -713,6 +713,20 @@ test_uninstall_purge_keeps_a_workdir_the_cell_did_not_create() {
         { echo "the cell's directories were kept"; ls -la "$H/root/srv/data"; return 1; }
 }
 
+# Finding: with nothing allocatable (MemTotal at or below the reserve) the
+# slice fell back to MemoryMax=4096M, above what the host has.
+test_slice_memory_never_exceeds_the_host_and_nothing_left_refuses() {
+    new_host
+    meminfo 2048 1024
+    if (installed && sed -n 's/^MemoryMax=\([0-9]*\)M$/\1/p' "$UNITS/kodus-cell.slice" >"$H/max") >"$H/out" 2>&1; then
+        local max
+        max=$(cat "$H/max")
+        [ -n "$max" ] && [ "$max" -le 2048 ] || { echo "MemoryMax=${max}M on a 2048 MB host"; return 1; }
+    else
+        has "nothing on this host for the cell" "$H/out"
+    fi
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     # A test removes the host it made; a child step (child) leaves it.
