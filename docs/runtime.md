@@ -127,7 +127,10 @@ it yet.
 - Ports: `3410/tcp` reachable from every cell host (the hub; mTLS after enrollment), the evidence server reachable from cell
   hosts and from users' browsers through your TLS proxy (it listens on `127.0.0.1:3420`, plain HTTP), `8200/tcp` reachable from cell hosts
   (OpenBao, TLS). `3411` and `3430` stay on the Compose network.
-- About 1 GB of memory for the hub, the runtime-worker and OpenBao together.
+- About 1 GB of memory for the hub, the runtime-worker and OpenBao together. Each runs under a limit, so a leak in one
+  never takes the product down with it: OpenBao 512 MB and 1 CPU, the hub 1 GB and 1 CPU, the runtime-worker 2 GB and
+  2 CPUs, `runtime-init` 512 MB and 1 CPU. `RUNTIME_<OPENBAO|HUB|WORKER|INIT>_MEM_LIMIT` and `..._CPUS` in `.env`
+  change them (then `scripts/runtime/install.sh`).
 
 ### Cell host, `docker-gvisor`
 
@@ -138,9 +141,10 @@ it yet.
 | Kernel | 4.14.77 (gVisor's minimum) | 5.10 or later | yes |
 | Docker Engine | 24.0, rootful | 25.0 or later (API 1.44: faster boots and resets) | yes, and rootless is refused |
 | gVisor | `runsc` registered as runtime `runsc` | installed by `cell-host.sh` (release pinned in `runtime/gvisor.tsv`) | yes |
-| cgroup | v1 works | v2 (per-claim aggregate limits) | warning |
+| cgroup | v1 works | v2 (the limits of `kodus-cell.slice` hold) | warning |
 | Disk under `/var/lib/kodus-cell` | 20 GB free | 100 GB on XFS or btrfs (reflink: a PR's build reads the environment's build state through a clone; on ext4 it goes through overlay and most Node builds run twice) | yes |
-| Memory | 6 GB | 16 GB for more than one claim at a time | yes |
+| Disk under Docker's data root (`docker info`: Docker Root Dir) | 10 GB free | 40 GB or more: the cell's images and each claim's builds land there, beside every other container of the host (a data root other than `/var/lib/docker`: `--extra-cell-args "-docker-data-root <dir>"`) | yes |
+| Memory | 4 GB the cell may commit (MemTotal less the reserve) | 16 GB for more than one claim at a time | yes |
 | Tools | `curl`, `openssl`, `tar`, `bzip2`, `sha512sum` | | yes |
 | Network | out to the hub (3410), OpenBao (8200), the evidence server (3420), the Git API, and the hosts on the egress allow-list | | the hub is checked |
 
@@ -194,7 +198,9 @@ What it does, in this order: checks the license ([License](#license)), pins the 
 generates the secrets and certificates (`scripts/runtime/generate.sh`), creates the Postgres roles and databases
 (`runtime-init`), the RabbitMQ user `kodus_runtime`, starts OpenBao, the hub (which applies the Runtime migrations),
 recreates the API and the worker with the Runtime env (the API applies the product migrations), applies the read
-grants once the tables exist, and starts the runtime-worker.
+grants once the tables exist, and starts the runtime-worker. A re-run (and `upgrade.sh`, which runs it) recreates the
+API and the worker only when their merged configuration changed (image, env, mounts), and says so before it does:
+Kodus is unavailable to its users while they start. `uninstall.sh` restarts them too, without the Runtime env.
 
 From then on `scripts/install.sh` keeps the Runtime env on the API and the worker, and
 `scripts/runtime/compose.sh` is `docker compose` over both files (`compose.sh ps`, `compose.sh logs -f runtime-hub`).
@@ -222,7 +228,15 @@ sudo --preserve-env=KODUS_CELL_REGISTRATION_TOKEN scripts/runtime/cell-host.sh i
 
 No flag needs a value written by hand. The cell
 registers with the token's topology, and takes its claim ceiling from the host: a claim may ask up to the memory the
-cell may commit (MemTotal less 1 GB) and the host's CPUs; a claim that asks nothing gets 4 GB and 2 CPUs.
+cell may commit and the host's CPUs; a claim that asks nothing gets 4 GB and 2 CPUs.
+
+The memory the cell may commit is MemTotal less a reserve for everything else on the host. `install` sets the reserve
+to what the host uses when it runs (MemTotal less MemAvailable) plus 1 GB for the cell itself, and `upgrade` keeps it;
+`check` refuses a host where what is left holds no 4 GB claim. A cell on the Kodus host itself (or next to any other
+app) needs a reserve that covers that app at its peak, not at the moment of the install: Kodus with the control plane
+(the API, the worker, the web app, Postgres, RabbitMQ, MongoDB, the hub, the runtime-worker and OpenBao) plus 1 GB;
+read their peak with `docker stats` and pass `--memory-reserve-mb <that>`, or cap the cell with
+`--memory-allocatable-mb`. A dedicated host can take a smaller reserve.
 
 `install` checks the host, installs gVisor's `runsc`, `containerd-shim-runsc-v1` and the `gvisor-bin/` sidecars next to
 `runsc` (the sentry among them) from the pinned release after checking its SHA-512 (and the published one), registers `runsc` with Docker (`runsc install`, then a Docker reload, not
@@ -239,10 +253,26 @@ writes `/etc/kodus/cell/cell.yaml` and `cell.env`, and enables these units:
 | `kodus-cell-reaper.timer` | One reaper pass a minute: destroys every machine past its hard expiry, whatever anyone renews |
 | `kodus-cell.target` | The three services, restarted in order |
 
+What bounds the cell on a shared host:
+
+- The memory admission (above): the cell takes a claim only while its memory fits what the cell may commit.
+- Each claim's containers carry Docker memory and CPU limits of the claim's size (4 GB and 2 CPUs when it asks none).
+- `kodus-cell.slice`, when the cell release's units ship it: the cell's units together get `MemoryMax` (default: the
+  memory the cell may commit), `CPUQuota` (default: 75% of the host's CPUs) and `TasksMax` (default 4096);
+  `--slice-memory-max-mb`, `--slice-cpu-quota` and `--slice-tasks-max` change them, and `upgrade` keeps them. The
+  slice holds the agent and the processes it starts; the claims' containers run under Docker's own cgroup, bounded by
+  their Docker limits, not by the slice.
+- Not turned on: the cell's per-claim aggregate cgroup limits (`-gvisor-claim-limits required`, off by default). They
+  need Docker on the systemd cgroup driver, `runsc` registered with `--systemd-cgroup`, and a root slice per cell
+  that the host owns; `cell-host.sh` sets up none of them.
+
 The egress and the injector share `kodus-cell-enforcers` (`10.214.0.0/29`, internal, outside the claims'
-`10.213.0.0/16`). If that subnet is taken on the host, set `ENFORCERS_SUBNET`, `EGRESS_ENFORCER_IP` and
-`INJECTOR_ENFORCER_IP` in `/etc/kodus/cell/cell.env`, `docker network rm kodus-cell-enforcers`, and restart
-`kodus-cell.target`; `upgrade` keeps them.
+`10.213.0.0/16`). `check` and `install` refuse a host where a Docker network or a route overlaps either, and a port
+the cell needs on `127.0.0.1` that another program holds (`9443` and `9445`, published by the egress and injector
+units, cannot move: Portainer's `9443` has to; the agent's metrics `9466` moves with `--metrics-port`). If the
+enforcers subnet is taken, `--enforcers-subnet <a free /29>` (the egress takes `.2`, the injector `.3`; `upgrade`
+keeps it); on an installed cell also `docker network rm kodus-cell-enforcers` before the upgrade. The claims' pool is
+not a setting of the cell: move the other network off it.
 
 The agent bundles the host's public roots (`/etc/ssl/certs/ca-certificates.crt`, or RHEL's or Alpine's: `check` names
 the one it finds) with the injector's CA (`-cell-ca-cert /etc/kodus/cell/injector/cell-ca.pem`, the certificate only)
@@ -250,11 +280,16 @@ into `/var/lib/kodus-cell/work/trust/` at start, and mounts it read-only into ev
 secrets, so an HTTPS call to a secret's host trusts the injector. Java services are not covered: they need the CA
 (`/etc/kodus/cell-ca.pem` inside the machine) in their own truststore.
 
-Options: `--egress-allow` (the hosts every claim may reach; default the image registry, npm and the Debian, Ubuntu and
+Options: `--memory-reserve-mb N` and `--memory-allocatable-mb N` (above), `--egress-allow` (the hosts every claim may reach; default the image registry, npm and the Debian, Ubuntu and
 Alpine mirrors), `--upstream-dns` (default `1.1.1.1:53`; set your resolver on a closed network), `--sandbox-pool N`
 (blank sandboxes kept ready, counted in the memory admission), `--sandbox-memory-mb N` and `--sandbox-cpus N` (each code
-sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir`, `--gvisor-archive` (offline),
-`--dry-run` (prints what would change Docker, systemd and the enrollment instead of doing it).
+sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir` (the claims' scratch and state; put it
+on a disk of its own on a shared server), `--extra-cell-args "<flags>"` (more flags for the cell agent, appended to
+`CELL_ARGS`), `--gvisor-archive` (offline),
+`--dry-run` (changes nothing on the host: what `install`, `upgrade`, `rollback` or `rotate-local-pki` would write goes under
+a staging directory, `--dry-run-dir` or a new one under `$TMPDIR`, and what they would run on Docker, systemd and the
+enrollment is printed; a later real install never reads it).
+`upgrade` keeps every one of these (they are in `/etc/kodus/cell/cell.env`); pass a flag again to change it.
 
 ## Verify
 
@@ -295,7 +330,12 @@ sudo scripts/runtime/cell-host.sh upgrade --release <cell release>
 ```
 
 The cell release's images are pinned by digest in `runtime/images.lock`; `--cell-image` or `--cell-bin-dir` point at a
-local build instead.
+local build instead. `upgrade` stages the new release beside the running one (binaries, observer image,
+`cell.yaml`, `cell.env`, units, under `/opt/kodus-cell/releases/<release>`); a failure there leaves the running cell as
+it was. Then it waits for the claims live on the cell (acquiring, ready or held, read from the agent's metrics)
+to end, up to `--drain-timeout` minutes (default 30), and refuses past it without restarting anything; `--force`
+restarts at once and ends their Runs. The agent has no drain mode, so a claim that arrives during the wait is waited
+for too. Only then does `current` move and the cell restart. `rollback` waits the same way.
 
 The hub always goes first: a newer cell's hello carries fields an older hub refuses. `cell-host.sh rollback` puts the
 previous cell release back by hand (with the images and the units it ran with; a release installed before the units
@@ -330,9 +370,13 @@ or a directory, and a credentials archive that holds anything but the secret-ids
 - Control plane: `sudo scripts/runtime/uninstall.sh` removes the services and recreates the API and the worker without the
   Runtime; data stays. `--purge-data --i-have-a-backup` also drops `kodus_runtime`, `kodus_openbao`, the roles, the
   RabbitMQ user, the evidence volume and `runtime/state`.
-- Cell host: `sudo scripts/runtime/cell-host.sh uninstall --purge` (units, containers and networks of the cell, `kodus-cell-enforcers` included,
-  `/etc/kodus/cell`, `/opt/kodus-cell`, `/var/lib/kodus-cell`; `--remove-runsc` also unregisters gVisor and removes `runsc`, its shim and `gvisor-bin/`). Then revoke
-  the cell in Kodus: `POST /runtime/cells/<cell id>/revoke` as the org owner.
+- Cell host: `sudo scripts/runtime/cell-host.sh uninstall --purge` removes what `install` put there and nothing else:
+  the units, the cell's containers, networks and volumes (`kodus-cell-enforcers` included), the images `install` pulled
+  or built (listed in `/etc/kodus/cell/installed`; an image the host had before stays), `/etc/kodus/cell`,
+  `/opt/kodus-cell` and the work directory the cell ran with (`--workdir`, read from `cell.env`). `--remove-runsc` also
+  unregisters gVisor and removes `runsc`, its shim and `gvisor-bin/`, only when `install` installed them; a `runsc` the
+  host had before stays. Without `--purge` the identity, the config, the releases, the work directory and the images
+  stay. Then revoke the cell in Kodus: `POST /runtime/cells/<cell id>/revoke` as the org owner.
 
 ## Network and permissions reference
 
@@ -343,7 +387,7 @@ or a directory, and a credentials archive that holds anything but the secret-ids
 | 3420 | runtime-worker evidence, on `127.0.0.1` (plain HTTP) | your TLS proxy, for cells (upload) and browsers (signed URLs) | your proxy; another bind only with `--evidence-insecure-http` |
 | 3430 | runtime-worker sandbox/env sessions | API, worker (compose network) | HMAC-signed requests |
 | 8200 | runtime-openbao | API (compose network), cell injectors | OpenBao CA |
-| 9443, 9445, 9466 | cell egress, injector, agent metrics | the agent, on the cell host's loopback | cell-local CA (the agent verifies them with it only, and the hub with the hub CA only) |
+| 9443, 9445, 9466 | cell egress, injector, agent metrics (`--metrics-port`) | the agent, on the cell host's loopback; checked free before install | cell-local CA (the agent verifies them with it only, and the hub with the hub CA only) |
 
 RabbitMQ user `kodus_runtime` on the product vhost (set by `install.sh` on the bundled broker; on an external broker,
 create it with these): configure `^(workflow\.jobs\.runtime_(run|control)\.queue|amq\.gen-.*)$`, write

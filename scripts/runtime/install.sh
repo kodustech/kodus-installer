@@ -164,8 +164,21 @@ rt_compose up -d --wait runtime-hub
 if [ "$(rt_hook KODUS_RUNTIME_TEST_NO_PRODUCT 0)" = 1 ]; then
     rt_warn "test only (KODUS_RUNTIME_TEST_NO_PRODUCT): the product's api and worker are not started, nor their read grants"
 else
-    rt_info "API and worker with the Runtime env (the API applies the product migrations)..."
-    rt_compose up -d --force-recreate api worker
+    # Recreated only when what they run with changed (image, env, mounts: the
+    # merged compose config of the two), so a re-run that changes nothing
+    # leaves Kodus serving its users.
+    product_hash=''
+    if product_config=$(rt_compose config api worker 2>/dev/null) && [ -n "$product_config" ]; then
+        product_hash=$(printf '%s\n' "$product_config" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
+    fi
+    if [ -n "$product_hash" ] && [ "$product_hash" = "$(cat "$RT_STATE/product.sha256" 2>/dev/null || true)" ]; then
+        rt_info "API and worker: their configuration is unchanged, not restarted."
+        rt_compose up -d --no-recreate api worker
+    else
+        rt_warn "the API and the worker restart now (their Runtime env or image changed): Kodus is unavailable to its users for the minute they take to start, and the API applies the product migrations"
+        rt_compose up -d --force-recreate api worker
+        [ -z "$product_hash" ] || printf '%s\n' "$product_hash" >"$RT_STATE/product.sha256"
+    fi
 
     rt_info "Read grants (waits for the Runtime and product tables)..."
     for i in $(seq 1 60); do

@@ -13,10 +13,16 @@
 #   upgrade   [--release R] [--cell-image REF | --cell-bin-dir DIR]
 #             Installs another cell release beside the current one and restarts on it.
 #   rollback  Restarts on the release installed before the current one.
+#             upgrade and rollback first wait for the claims live on the cell
+#             to end: [--drain-timeout MIN] (default 30), then refuse; --force
+#             restarts at once, ending their Runs.
 #   rotate-local-pki   Re-issues the egress, injector and observer certificates.
 #   status    The units, the release, the cell id and the agent's metrics.
 #   backup    --out FILE   The cell's identity, local PKI, config and bake catalog.
 #   uninstall [--purge] [--remove-runsc]
+#             Removes exactly what install put here ($ETC_R/installed lists
+#             it): --purge also the images it pulled and --workdir;
+#             --remove-runsc gVisor, only when install installed it.
 #
 # The cell runs here under gVisor (runsc) in this host's rootful Docker.
 #
@@ -30,7 +36,10 @@
 #   --cell-image REF    the cell image (default: images.lock for the release, or
 #                       KODUS_RUNTIME_CELL_IMAGE); its binaries are copied out
 #   --cell-bin-dir DIR  the cell's static binaries instead of an image (local builds)
-#   --workdir DIR       claims' scratch and state (default /var/lib/kodus-cell)
+#   --workdir DIR       claims' scratch and state (default /var/lib/kodus-cell);
+#                       kept across upgrades and honoured by uninstall --purge
+#   --extra-cell-args "ARGS"  more flags for the cell agent (cmd/cell), appended
+#                       to CELL_ARGS and kept across upgrades; "" clears them
 #   --egress-allow LIST hosts every claim may reach (default: image registry,
 #                       npm and the Debian, Ubuntu and Alpine mirrors)
 #   --upstream-dns ADDR resolver the egress forwards to (default 1.1.1.1:53)
@@ -38,20 +47,39 @@
 #   --sandbox-memory-mb N  memory of each code sandbox, MB (default: the
 #                       cell's, 2048); counted in the memory admission
 #   --sandbox-cpus N    CPUs of each code sandbox (default: the cell's, 2)
+#   --memory-reserve-mb N  memory the cell's admission leaves to this host, MB
+#                       (default at install: what the host uses now, MemTotal
+#                       less MemAvailable, plus 1024; kept across upgrades)
+#   --memory-allocatable-mb N  memory the cell may commit to claims, MB
+#                       (default: MemTotal less the reserve)
+#   --slice-memory-max-mb N  MemoryMax of kodus-cell.slice, MB (default: the
+#                       memory the cell may commit)
+#   --slice-cpu-quota PCT    CPUQuota of kodus-cell.slice, percent of one CPU
+#                       (default: 75% of this host's CPUs)
+#   --slice-tasks-max N MAX tasks of kodus-cell.slice (default 4096). The slice
+#                       is installed when the cell release's units ship it;
+#                       all three are kept across upgrades
+#   --metrics-port N    the agent's /metrics on 127.0.0.1 (default 9466; kept)
+#   --enforcers-subnet CIDR  the /29 of the egress-injector network (default
+#                       10.214.0.0/29; the egress takes .2, the injector .3; kept)
 #   --gvisor-archive F  gvisor.tar.bz2 already downloaded; still checked
 #                       against runtime/gvisor.tsv
 #   --reinstall-runsc   replace a runsc that is already registered
 #   --min-free-gb N     free disk under --workdir below which the check fails
 #                       (default 20, the cell's -gvisor-build-state-min-free-gb)
-#   --dry-run           print what would change the host (Docker, systemd,
-#                       runsc install, cell register) instead of doing it
+#   --dry-run           change nothing on this host: what install, upgrade,
+#                       rollback or rotate-local-pki would write goes under a
+#                       staging directory instead, and what they would run
+#                       (Docker, systemd, runsc install, cell register) is
+#                       printed; uninstall prints what it would remove
+#   --dry-run-dir DIR   that staging directory (default: a new one under $TMPDIR)
 #
 # Test hooks (honoured only with KODUS_RUNTIME_TEST_MODE=1): KODUS_CELL_ROOT
 # (a prefix for every path written), KODUS_CELL_DOCKER, KODUS_CELL_SYSTEMCTL,
 # KODUS_CELL_CGROUP_ROOT, KODUS_CELL_SYSTEMD_RUN.
 set -euo pipefail
 # shellcheck source=lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
@@ -67,9 +95,12 @@ OPT_R=/opt/kodus-cell
 ETC="$PREFIX$ETC_R"
 OPT="$PREFIX$OPT_R"
 UNITS="$PREFIX/etc/systemd/system"
-REAPER_ENV="$PREFIX/etc/kodus/cell-reaper.env"
+REAPER_ENV_R=/etc/kodus/cell-reaper.env
+REAPER_ENV="$PREFIX$REAPER_ENV_R"
 LOCAL_BIN="$PREFIX/usr/local/bin"
 UNIT_NAMES="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer"
+# Units a cell release ships only from some version on: installed when present.
+OPTIONAL_UNIT_NAMES="kodus-cell.slice"
 EGRESS_NAME=kodus-cell-egress
 INJECTOR_NAME=kodus-cell-injector
 # The internal network the egress reaches the injector on, with fixed
@@ -77,6 +108,12 @@ INJECTOR_NAME=kodus-cell-injector
 # networks (kodus-ai apps/runtime-cell/scripts/dev-gvisor-cell.sh).
 ENFORCERS_NAME=kodus-cell-enforcers
 DEFAULT_ENFORCERS_SUBNET=10.214.0.0/29 DEFAULT_EGRESS_ENFORCER_IP=10.214.0.2 DEFAULT_INJECTOR_ENFORCER_IP=10.214.0.3
+# Where the cell takes each claim network's /24 (kodus-ai apps/runtime-cell
+# internal/placement/docker DefaultPool); not a setting of the cell.
+CLAIM_POOL=10.213.0.0/16
+# The control ports the egress and injector units publish on 127.0.0.1 (fixed
+# in the units), and the agent's metrics (cell.yaml metricsAddr).
+EGRESS_CONTROL_PORT=9443 INJECTOR_CONTROL_PORT=9445 DEFAULT_METRICS_PORT=9466
 # The public roots the cell bundles with the injector's CA for the machines of
 # a claim with org secrets: the host's own trust store (kodus-ai
 # apps/runtime-cell/internal/machinetrust SystemRootFiles).
@@ -86,10 +123,13 @@ DEFAULT_EGRESS_ALLOW=registry-1.docker.io,auth.docker.io,production.cloudfront.d
 
 COMMAND=${1:-}
 [ $# -gt 0 ] && shift
-BUNDLE='' TOKEN_FILE='' RELEASE='' CELL_IMAGE_ARG='' CELL_BIN_DIR='' WORKDIR_R=/var/lib/kodus-cell
+BUNDLE='' TOKEN_FILE='' RELEASE='' CELL_IMAGE_ARG='' CELL_BIN_DIR='' WORKDIR_R='' DEFAULT_WORKDIR=/var/lib/kodus-cell
+EXTRA_CELL_ARGS='' EXTRA_CELL_ARGS_SET=0 MEMORY_RESERVE_MB='' MEMORY_ALLOCATABLE_MB=''
+SLICE_MEMORY_MAX_MB='' SLICE_CPU_QUOTA='' SLICE_TASKS_MAX='' METRICS_PORT=''
 EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPUS='' GVISOR_ARCHIVE='' REINSTALL_RUNSC=0
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
-DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
+DRAIN_TIMEOUT_MIN=30 FORCE=0
+DRY_RUN_DIR='' DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
 while [ $# -gt 0 ]; do
     case "$1" in
         --bundle) BUNDLE=${2:?}; shift 2 ;;
@@ -98,11 +138,25 @@ while [ $# -gt 0 ]; do
         --cell-image) CELL_IMAGE_ARG=${2:?}; shift 2 ;;
         --cell-bin-dir) CELL_BIN_DIR=${2:?}; shift 2 ;;
         --workdir) WORKDIR_R=${2:?}; shift 2 ;;
+        --extra-cell-args) EXTRA_CELL_ARGS=${2?}; EXTRA_CELL_ARGS_SET=1; shift 2 ;;
         --egress-allow) EGRESS_ALLOW=${2:?}; shift 2 ;;
         --upstream-dns) UPSTREAM_DNS=${2:?}; shift 2 ;;
         --sandbox-pool) SANDBOX_POOL=${2:?}; shift 2 ;;
         --sandbox-memory-mb) SANDBOX_MEMORY_MB=${2:?}; shift 2 ;;
         --sandbox-cpus) SANDBOX_CPUS=${2:?}; shift 2 ;;
+        --memory-reserve-mb) MEMORY_RESERVE_MB=${2:?}; shift 2 ;;
+        --memory-allocatable-mb) MEMORY_ALLOCATABLE_MB=${2:?}; shift 2 ;;
+        --slice-memory-max-mb) SLICE_MEMORY_MAX_MB=${2:?}; shift 2 ;;
+        --slice-cpu-quota) SLICE_CPU_QUOTA=${2:?}; shift 2 ;;
+        --slice-tasks-max) SLICE_TASKS_MAX=${2:?}; shift 2 ;;
+        --metrics-port) METRICS_PORT=${2:?}; shift 2 ;;
+        --enforcers-subnet)
+            ENFORCERS_SUBNET=${2:?}
+            [[ $ENFORCERS_SUBNET =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)/29$ ]] || rt_die "--enforcers-subnet $ENFORCERS_SUBNET: a /29 (a.b.c.d/29)"
+            EGRESS_ENFORCER_IP="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.$((BASH_REMATCH[4] + 2))"
+            INJECTOR_ENFORCER_IP="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.$((BASH_REMATCH[4] + 3))"
+            shift 2
+            ;;
         --gvisor-archive) GVISOR_ARCHIVE=${2:?}; shift 2 ;;
         --reinstall-runsc) REINSTALL_RUNSC=1; shift ;;
         --min-free-gb) MIN_FREE_GB=${2:?}; shift 2 ;;
@@ -112,10 +166,22 @@ while [ $# -gt 0 ]; do
         --purge) PURGE=1; shift ;;
         --remove-runsc) REMOVE_RUNSC=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --dry-run-dir) DRY_RUN_DIR=${2:?}; shift 2 ;;
+        --drain-timeout) DRAIN_TIMEOUT_MIN=${2:?}; shift 2 ;;
+        --force) FORCE=1; shift ;;
         -h | --help) usage; exit 0 ;;
         *) rt_die "unknown option $1 (see --help)" ;;
     esac
 done
+# The work directory the installed cell runs with (cell.env) unless --workdir
+# names another: an upgrade, a backup and uninstall --purge use the same one.
+[ -n "$WORKDIR_R" ] || WORKDIR_R=$(rt_env_get "$ETC/cell.env" KODUS_CELL_WORKDIR)
+WORKDIR_R=${WORKDIR_R:-$DEFAULT_WORKDIR}
+case "$WORKDIR_R" in
+    *[!A-Za-z0-9/._-]*) rt_die "--workdir $WORKDIR_R: letters, digits and / . _ - only" ;;
+    /*) ;;
+    *) rt_die "--workdir $WORKDIR_R: an absolute path" ;;
+esac
 WORKDIR="$PREFIX$WORKDIR_R"
 
 # settings_defaults [from-installed]: what a flag did not set comes from the
@@ -131,7 +197,45 @@ settings_defaults() {
         [ -n "$ENFORCERS_SUBNET" ] || ENFORCERS_SUBNET=$(rt_env_get "$ETC/cell.env" ENFORCERS_SUBNET)
         [ -n "$EGRESS_ENFORCER_IP" ] || EGRESS_ENFORCER_IP=$(rt_env_get "$ETC/cell.env" EGRESS_ENFORCER_IP)
         [ -n "$INJECTOR_ENFORCER_IP" ] || INJECTOR_ENFORCER_IP=$(rt_env_get "$ETC/cell.env" INJECTOR_ENFORCER_IP)
+        [ "$EXTRA_CELL_ARGS_SET" = 1 ] || EXTRA_CELL_ARGS=$(rt_env_get "$ETC/cell.env" KODUS_CELL_EXTRA_ARGS)
+        [ -n "$MEMORY_RESERVE_MB" ] || MEMORY_RESERVE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_RESERVE_MB)
+        [ -n "$MEMORY_ALLOCATABLE_MB" ] || MEMORY_ALLOCATABLE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_ALLOCATABLE_MB)
+        [ -n "$SLICE_MEMORY_MAX_MB" ] || SLICE_MEMORY_MAX_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_MEMORY_MAX_MB)
+        [ -n "$SLICE_CPU_QUOTA" ] || SLICE_CPU_QUOTA=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_CPU_QUOTA)
+        [ -n "$SLICE_TASKS_MAX" ] || SLICE_TASKS_MAX=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_TASKS_MAX)
+        [ -n "$METRICS_PORT" ] || METRICS_PORT=$(rt_env_get "$ETC/cell.env" KODUS_CELL_METRICS_PORT)
     fi
+    # The reserve is read once, at install, before the cell holds any memory:
+    # what the host's other apps (Kodus itself, on a shared server) use then,
+    # plus the cell's own 1 GB. Once a cell is installed, every command keeps
+    # it (check, a re-install, an upgrade): its claims would count as the
+    # host's otherwise.
+    [ -n "$MEMORY_RESERVE_MB" ] || MEMORY_RESERVE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_RESERVE_MB)
+    if [ -z "$MEMORY_RESERVE_MB" ]; then
+        local total avail
+        total=$(meminfo_mb MemTotal) avail=$(meminfo_mb MemAvailable)
+        MEMORY_RESERVE_MB=$((HOST_RESERVE_MB + (total > avail ? total - avail : 0)))
+    fi
+    case "$MEMORY_RESERVE_MB" in '' | *[!0-9]*) rt_die "--memory-reserve-mb $MEMORY_RESERVE_MB: a whole number of MB" ;; esac
+    case "$MEMORY_ALLOCATABLE_MB" in '' | 0) MEMORY_ALLOCATABLE_MB='' ;; *[!0-9]*) rt_die "--memory-allocatable-mb $MEMORY_ALLOCATABLE_MB: a whole number of MB" ;; esac
+    # kodus-cell.slice: the cell's units together never take more than the
+    # cell may commit, three quarters of the CPUs, or 4096 tasks.
+    if [ -z "$SLICE_MEMORY_MAX_MB" ]; then
+        SLICE_MEMORY_MAX_MB=${MEMORY_ALLOCATABLE_MB:-$(($(meminfo_mb MemTotal) - MEMORY_RESERVE_MB))}
+        [ "$SLICE_MEMORY_MAX_MB" -gt 0 ] || SLICE_MEMORY_MAX_MB=$MIN_CLAIM_MB
+    fi
+    [ -n "$SLICE_CPU_QUOTA" ] || SLICE_CPU_QUOTA=$(($(host_cpus) * 75))
+    SLICE_TASKS_MAX=${SLICE_TASKS_MAX:-4096}
+    METRICS_PORT=${METRICS_PORT:-$DEFAULT_METRICS_PORT}
+    case "$METRICS_PORT" in '' | *[!0-9]*) rt_die "--metrics-port $METRICS_PORT: a port number" ;; esac
+    local v
+    for v in "--slice-memory-max-mb:$SLICE_MEMORY_MAX_MB" "--slice-cpu-quota:$SLICE_CPU_QUOTA" "--slice-tasks-max:$SLICE_TASKS_MAX"; do
+        case "${v#*:}" in '' | 0 | *[!0-9]*) rt_die "${v%%:*} ${v#*:}: a whole number above 0" ;; esac
+    done
+    # cell.env holds them in double quotes, and systemd splits them on spaces.
+    case "$EXTRA_CELL_ARGS" in
+        *[\"\\\$\`\']* | *$'\n'*) rt_die "--extra-cell-args: no quotes, backslashes, \$ or backticks (flags and values separated by spaces)" ;;
+    esac
     ENFORCERS_SUBNET=${ENFORCERS_SUBNET:-$DEFAULT_ENFORCERS_SUBNET}
     EGRESS_ENFORCER_IP=${EGRESS_ENFORCER_IP:-$DEFAULT_EGRESS_ENFORCER_IP}
     INJECTOR_ENFORCER_IP=${INJECTOR_ENFORCER_IP:-$DEFAULT_INJECTOR_ENFORCER_IP}
@@ -151,6 +255,51 @@ settings_defaults() {
         *[!0-9]*) rt_die "--sandbox-cpus $SANDBOX_CPUS: a whole number" ;;
         *) [ "$SANDBOX_CPUS" -ge 1 ] || rt_die "--sandbox-cpus $SANDBOX_CPUS: at least 1" ;;
     esac
+}
+
+# begin_dry_run: under --dry-run, every path this script writes moves under
+# a staging directory, seeded with copies of what install, upgrade, rollback
+# and rotate-local-pki read on this host (the cell's config and identity, the
+# current and previous releases' config and units). Nothing written by the
+# rest of the command reaches this host; what it would run is printed (run).
+begin_dry_run() {
+    [ "$DRY_RUN" = 1 ] || return 0
+    local host=$PREFIX stage r rel f
+    stage=${DRY_RUN_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/kodus-cell-dry-run.XXXXXX")}
+    case "$stage" in /*) ;; *) stage="$(pwd)/$stage" ;; esac
+    stage=${stage%/}
+    [ -n "$stage" ] && [ "$stage" != "$host" ] || rt_die "--dry-run-dir $stage: a directory of its own, not this host's root"
+    mkdir -p "$stage"
+    if [ -d "$host$ETC_R" ]; then
+        mkdir -p "$stage${ETC_R%/*}"
+        cp -Rp "$host$ETC_R" "$stage$ETC_R" 2>/dev/null || rt_warn "dry run: $ETC_R is not readable here (run as root); staged without it"
+    fi
+    if [ -f "$host$REAPER_ENV_R" ]; then
+        cp -p "$host$REAPER_ENV_R" "$stage$REAPER_ENV_R" 2>/dev/null || true
+    fi
+    for r in current previous; do
+        rel=$(readlink "$host$OPT_R/$r" 2>/dev/null) || continue
+        mkdir -p "$stage$OPT_R" "$stage$rel"
+        ln -sfn "$rel" "$stage$OPT_R/$r"
+        for f in cell.env cell.yaml cell-reaper.env source systemd; do
+            [ ! -e "$host$rel/$f" ] || cp -Rp "$host$rel/$f" "$stage$rel/" 2>/dev/null || true
+        done
+    done
+    PREFIX=$stage DRY_RUN_STAGE=$stage
+    ETC="$PREFIX$ETC_R" OPT="$PREFIX$OPT_R" UNITS="$PREFIX/etc/systemd/system"
+    REAPER_ENV="$PREFIX$REAPER_ENV_R" LOCAL_BIN="$PREFIX/usr/local/bin" SIDECARS="$PREFIX/usr/local/bin/gvisor-bin"
+    WORKDIR="$PREFIX$WORKDIR_R"
+    rt_info "Dry run: nothing on this host changes; what would be written goes under $stage"
+}
+DRY_RUN_STAGE=''
+
+# discard_dry_run_leftovers: an identity with .dry-ca.key was written by the
+# --dry-run of an earlier cell-host.sh (a throwaway cell-dry-run identity, the
+# config and PKI made with it), never by cell register: nothing of it is kept.
+discard_dry_run_leftovers() {
+    [ "$DRY_RUN" = 0 ] && [ -e "$ETC/identity/.dry-ca.key" ] || return 0
+    rt_warn "$ETC_R holds what an earlier --dry-run wrote (the cell-dry-run identity): removed, the cell registers for real"
+    rm -rf "${ETC:?}"
 }
 
 run() { # run CMD...: changes the host; printed instead under --dry-run
@@ -281,8 +430,18 @@ check_cgroup_v2() { # check_cgroup_v2 required|optional
     elif [ "$1" = required ]; then
         miss "cgroup v2 is required ($CGROUP_FS is $fs): boot with systemd.unified_cgroup_hierarchy=1"
     else
-        warn "cgroup v1 ($CGROUP_FS is $fs): per-claim aggregate limits (-gvisor-claim-limits required) stay off"
+        warn "cgroup v1 ($CGROUP_FS is $fs): the limits of kodus-cell.slice (MemoryMax, CPUQuota, TasksMax) are not all enforced. FIX: boot with systemd.unified_cgroup_hierarchy=1"
     fi
+}
+
+# /proc/meminfo, or a test's (KODUS_CELL_MEMINFO under KODUS_RUNTIME_TEST_MODE=1).
+MEMINFO=/proc/meminfo
+[ "${KODUS_RUNTIME_TEST_MODE:-0}" != 1 ] || MEMINFO=${KODUS_CELL_MEMINFO:-$MEMINFO}
+HOST_RESERVE_MB=1024 MIN_CLAIM_MB=4096
+host_cpus() { getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1; }
+meminfo_mb() {
+    [ -r "$MEMINFO" ] || { echo 0; return 0; }
+    awk -v k="$1:" '$1 == k { printf "%d", $2 / 1024; found = 1 } END { if (!found) printf "0" }' "$MEMINFO"
 }
 
 workdir_fs() { stat -f -c %T "$(existing_parent "$WORKDIR")" 2>/dev/null || echo unknown; }
@@ -300,17 +459,52 @@ check_disk_gvisor() {
     elif [ -n "$free" ] && [ "$free" -lt 100 ]; then
         warn "$WORKDIR_R has ${free} GB free: 100 GB recommended (images, build state, the registry mirror)"
     fi
+    check_docker_root
 }
 
+# Images, build layers and the claims' containers land in Docker's data root,
+# which every other container of the host shares. The cell stops its claims
+# under -disk-min-free-gb (5) there and creates no workload under twice it
+# (kodus-ai apps/runtime-cell/cmd/cell/config.go); it reads /var/lib/docker
+# unless told -docker-data-root.
+DOCKER_ROOT_MIN_FREE_GB=10 DOCKER_ROOT_WARN_FREE_GB=40
+check_docker_root() {
+    local root free
+    root=$("$DOCKER" info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+    [ -n "$root" ] || return 0
+    free=$(bytes_free_gb "$(existing_parent "$PREFIX$root")")
+    [ -n "$free" ] || return 0
+    if [ "$free" -lt "$DOCKER_ROOT_MIN_FREE_GB" ]; then
+        miss "Docker's data root $root has ${free} GB free: the cell creates no workload under ${DOCKER_ROOT_MIN_FREE_GB} GB there, and fills what this host's other containers share. FIX: docker system df, then docker image prune / docker builder prune; or move Docker's data-root (daemon.json) to a larger disk"
+    elif [ "$free" -lt "$DOCKER_ROOT_WARN_FREE_GB" ]; then
+        warn "Docker's data root $root has ${free} GB free: ${DOCKER_ROOT_WARN_FREE_GB} GB or more recommended (the cell's images and each claim's builds). FIX: docker system df, then prune what is unused, or a larger disk"
+    fi
+    if [ "$root" != /var/lib/docker ]; then
+        case " $EXTRA_CELL_ARGS " in
+            *" -docker-data-root "*) ;;
+            *) warn "Docker's data root is $root: the cell's disk watchdog reads /var/lib/docker unless told. FIX: --extra-cell-args \"-docker-data-root $root\"" ;;
+        esac
+    fi
+}
+
+# The memory the cell may commit is checked against one claim of the cell's
+# default size: -gvisor-mem-limit, 4g when empty (kodus-ai
+# apps/runtime-cell/cmd/cell/config.go); a smaller host admits no claim.
 check_memory() {
-    local mb
-    mb=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || echo 0)
-    if [ "$mb" -lt 6144 ]; then
-        miss "${mb} MB of memory: at least 6 GB (one claim of the default size, 4 GB, plus 1 GB for the host)"
-    elif [ "$mb" -lt 16384 ]; then
-        warn "${mb} MB of memory: 16 GB recommended for more than one claim at a time"
+    local total avail alloc
+    total=$(meminfo_mb MemTotal) avail=$(meminfo_mb MemAvailable)
+    alloc=${MEMORY_ALLOCATABLE_MB:-$((total - MEMORY_RESERVE_MB))}
+    if [ "$alloc" -lt "$MIN_CLAIM_MB" ]; then
+        miss "the cell may commit ${alloc} MB to claims (MemTotal ${total} MB less a ${MEMORY_RESERVE_MB} MB reserve for this host's other apps and the cell): below one claim of the cell's default size (${MIN_CLAIM_MB} MB). FIX: free memory on this host or add more; on a host of its own only, a smaller --memory-reserve-mb"
+        return 0
+    fi
+    if [ -n "$MEMORY_ALLOCATABLE_MB" ] && [ "$MEMORY_ALLOCATABLE_MB" -gt "$avail" ]; then
+        warn "--memory-allocatable-mb $MEMORY_ALLOCATABLE_MB is more than the ${avail} MB free now: claims would take memory this host's other apps use. FIX: --memory-allocatable-mb $((avail > HOST_RESERVE_MB ? avail - HOST_RESERVE_MB : 0)) or less"
+    fi
+    if [ "$alloc" -lt $((2 * MIN_CLAIM_MB)) ]; then
+        warn "the cell may commit ${alloc} MB to claims: one claim of the default size at a time (16 GB hosts run more)"
     else
-        ok "${mb} MB of memory"
+        ok "the cell may commit ${alloc} MB to claims (MemTotal ${total} MB, ${MEMORY_RESERVE_MB} MB reserved for this host)"
     fi
 }
 
@@ -329,6 +523,93 @@ check_hub() {
     fi
 }
 
+# --- ports and subnets ---------------------------------------------------------
+listening_ports() { # the TCP ports something listens on here, one a line
+    if command -v ss >/dev/null 2>&1; then
+        ss -Hltn 2>/dev/null | awk '{ n = split($4, a, ":"); print a[n] }'
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk 'NR > 2 { n = split($4, a, ":"); print a[n] }'
+    else
+        return 1
+    fi
+}
+
+port_is_the_cells() { # port_is_the_cells PORT: the cell's own (re-install, upgrade)
+    if [ "$1" = "$METRICS_PORT" ]; then
+        "$SYSTEMCTL" is-active kodus-cell.service >/dev/null 2>&1
+    else
+        "$DOCKER" ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E "^kodus-cell-(egress|injector) .*:$1->" >/dev/null
+    fi
+}
+
+check_ports() {
+    local listening p what
+    if ! listening=$(listening_ports); then
+        warn "neither ss nor netstat is installed: ports $EGRESS_CONTROL_PORT, $INJECTOR_CONTROL_PORT and $METRICS_PORT on 127.0.0.1 not checked"
+        return 0
+    fi
+    for p in "$EGRESS_CONTROL_PORT:the egress's control port" "$INJECTOR_CONTROL_PORT:the injector's control port" "$METRICS_PORT:the agent's metrics"; do
+        what=${p#*:} p=${p%%:*}
+        if printf '%s\n' "$listening" | grep -x -- "$p" >/dev/null && ! port_is_the_cells "$p"; then
+            if [ "$p" = "$METRICS_PORT" ]; then
+                miss "127.0.0.1:$p ($what) is taken by another program (ss -ltnp 'sport = :$p' names it). FIX: --metrics-port <a free port>"
+            else
+                miss "127.0.0.1:$p ($what) is taken by another program (ss -ltnp 'sport = :$p' names it; Portainer uses 9443). FIX: move that program off port $p; the cell's units publish it and cannot move it"
+            fi
+        fi
+    done
+}
+
+# cidr_overlap A B: true when two IPv4 CIDRs share an address.
+ip4_int() { local IFS=.; set -- $1; printf '%d' $(((${1:-0} << 24) + (${2:-0} << 16) + (${3:-0} << 8) + ${4:-0})); }
+cidr_overlap() {
+    local a=${1%/*} al=${1#*/} b=${2%/*} bl=${2#*/} l mask
+    case "$1$2" in *:*) return 1 ;; esac
+    [ "$al" != "$1" ] || al=32
+    [ "$bl" != "$2" ] || bl=32
+    l=$((al < bl ? al : bl))
+    mask=$(((0xFFFFFFFF << (32 - l)) & 0xFFFFFFFF))
+    [ $(($(ip4_int "$a") & mask)) = $(($(ip4_int "$b") & mask)) ]
+}
+
+host_routes() { # the host's IPv4 routes outside Docker's bridges, one CIDR a line
+    command -v ip >/dev/null 2>&1 || return 0
+    ip -4 route show 2>/dev/null | awk '$1 ~ /\// && $0 !~ / dev (docker|br-|veth)/ { print $1 }'
+}
+
+docker_subnets() { # NAME|SUBNETS|kodus.cell label, a network a line
+    local ids
+    ids=$("$DOCKER" network ls -q 2>/dev/null) || return 0
+    [ -n "$ids" ] || return 0
+    # shellcheck disable=SC2086 # one id a word
+    "$DOCKER" network inspect --format '{{.Name}}|{{range .IPAM.Config}}{{.Subnet}} {{end}}|{{index .Labels "kodus.cell"}}' $ids 2>/dev/null || true
+}
+
+check_subnets() {
+    local line name nets label net r
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        name=${line%%|*} label=${line##*|} nets=${line#*|} nets=${nets%|*}
+        # The cell's own: its enforcers network and its claims' networks.
+        [ "$name" != "$ENFORCERS_NAME" ] || continue
+        case "$label" in '' | '<no value>') ;; *) continue ;; esac
+        for net in $nets; do
+            cidr_overlap "$net" "$CLAIM_POOL" &&
+                miss "Docker network $name ($net) overlaps $CLAIM_POOL, where the cell takes its claims' networks. FIX: recreate $name on another subnet (the cell's pool is not a setting)"
+            cidr_overlap "$net" "$ENFORCERS_SUBNET" &&
+                miss "Docker network $name ($net) overlaps the enforcers network $ENFORCERS_SUBNET. FIX: --enforcers-subnet <a free /29>"
+        done
+    done < <(docker_subnets)
+    while IFS= read -r r; do
+        [ -n "$r" ] || continue
+        cidr_overlap "$r" "$CLAIM_POOL" &&
+            miss "route $r overlaps $CLAIM_POOL, where the cell takes its claims' networks: claims could not reach that network, or it them. FIX: move that network off $CLAIM_POOL (the cell's pool is not a setting)"
+        cidr_overlap "$r" "$ENFORCERS_SUBNET" &&
+            miss "route $r overlaps the enforcers network $ENFORCERS_SUBNET. FIX: --enforcers-subnet <a free /29>"
+    done < <(host_routes)
+    return 0
+}
+
 run_checks() { # run_checks [skip-runsc]
     MISSING=() WARNINGS=() OKS=()
     KERNEL_VERSION=0
@@ -341,6 +622,8 @@ run_checks() { # run_checks [skip-runsc]
         check_cgroup_v2 optional
         check_disk_gvisor
         check_memory
+        check_ports
+        check_subnets
         check_hub
     fi
 }
@@ -358,6 +641,16 @@ report() { # report LABEL: prints the result; true when nothing is missing
     printf '%sAll requirements of %s met.%s\n' "$RT_GREEN" "$1" "$RT_NC"
 }
 
+# --- what install put here -----------------------------------------------------
+# $ETC/installed: a line for each thing install added to this host that was
+# not there before (runsc; image REF), so that uninstall removes exactly that.
+manifest_add() {
+    mkdir -p "$ETC"
+    grep -Fx -- "$1" "$ETC/installed" >/dev/null 2>&1 || printf '%s\n' "$1" >>"$ETC/installed"
+}
+manifest_has() { grep -Fx -- "$1" "$ETC/installed" >/dev/null 2>&1; }
+manifest_images() { sed -n 's/^image //p' "$ETC/installed" 2>/dev/null || true; }
+
 # --- gVisor -----------------------------------------------------------------
 gvisor_release() { rt_rows "$RT_GVISOR" | awk -F '\t' 'NR == 1 { print $1 }'; }
 gvisor_sha() { rt_rows "$RT_GVISOR" | awk -F '\t' -v r="$1" -v a="$2" '$1 == r && $2 == a { print $3; exit }'; }
@@ -370,7 +663,10 @@ gvisor_sha() { rt_rows "$RT_GVISOR" | awk -F '\t' -v r="$1" -v a="$2" '$1 == r &
 SIDECARS="$LOCAL_BIN/gvisor-bin"
 
 install_gvisor() {
-    local arch rel sha tmp published have
+    local arch rel sha tmp published have mine=1
+    # A runsc registered before the cell's first install is the host's own:
+    # uninstall --remove-runsc leaves it, even when it is replaced here.
+    if runsc_registered && ! manifest_has runsc; then mine=0; fi
     if runsc_registered && [ "$REINSTALL_RUNSC" = 0 ]; then
         have=$(runsc --version 2>/dev/null | head -n1 || true)
         case "$have" in
@@ -424,6 +720,7 @@ install_gvisor() {
     # could unshare a user namespace; the cell refuses a runsc without it.
     run "$LOCAL_BIN/runsc" install --runtime runsc -- --oci-seccomp
     run "$SYSTEMCTL" reload docker
+    [ "$mine" = 0 ] || manifest_add runsc
 }
 
 # --- images and binaries ------------------------------------------------------
@@ -443,9 +740,10 @@ cell_ref() {
     rt_image "$RELEASE" "$1" "${2:-}"
 }
 
-ensure_image() { # ensure_image REF: present locally, pulled when not
+ensure_image() { # ensure_image REF: present locally, pulled when not (and recorded)
     "$DOCKER" image inspect "$1" >/dev/null 2>&1 && return 0
     run "$DOCKER" pull -q "$1" >/dev/null
+    manifest_add "image $1"
 }
 
 # pinned REF: REF as the cell takes it. The cell refuses an image named by a
@@ -461,7 +759,9 @@ pinned() {
         # A tag that moves later (a rebuilt :local) leaves this id untagged, and
         # an image prune would delete what a rollback to this release needs:
         # keep a tag of its own on it.
-        [ "$DRY_RUN" = 1 ] || "$DOCKER" tag "$id" "kodus-cell-pinned:${id:7:12}" >/dev/null 2>&1 || true
+        if [ "$DRY_RUN" = 0 ] && "$DOCKER" tag "$id" "kodus-cell-pinned:${id:7:12}" >/dev/null 2>&1; then
+            manifest_add "image kodus-cell-pinned:${id:7:12}"
+        fi
         printf '%s\n' "$id"
     elif [ "$DRY_RUN" = 1 ]; then
         printf '%s\n' "$1"
@@ -508,13 +808,17 @@ install_binaries() { # install_binaries SOURCE -> sets REL_DIR (real path)
     printf '%s\n' "$src" >"$PREFIX$REL_DIR/source"
 }
 
-activate_release() { # current -> REL_DIR, previous -> what current was
+# activate_release: the last step before the restart, once everything the
+# release needs is staged: current -> REL_DIR, previous -> what current was,
+# and REL_DIR's config and units in place.
+activate_release() {
     local cur
     cur=$(readlink "$OPT/current" 2>/dev/null || true)
     if [ -n "$cur" ] && [ "$cur" != "$REL_DIR" ]; then
         ln -sfn "$cur" "$OPT/previous"
     fi
     ln -sfn "$REL_DIR" "$OPT/current"
+    apply_release_config "$PREFIX$REL_DIR"
 }
 
 build_observer_image() { # the observer image: cmd/observer at /observer, nothing else
@@ -524,6 +828,7 @@ build_observer_image() { # the observer image: cmd/observer at /observer, nothin
     if [ -x "$PREFIX$REL_DIR/bin/observer" ]; then cp "$PREFIX$REL_DIR/bin/observer" "$ctx/observer"; fi
     printf 'FROM scratch\nCOPY observer /observer\n' >"$ctx/Dockerfile"
     run "$DOCKER" build -q -t "$OBSERVER_IMAGE" "$ctx" >/dev/null
+    manifest_add "image $OBSERVER_IMAGE"
     rm -rf "$ctx"
     OBSERVER_IMAGE=$(pinned "$OBSERVER_IMAGE")
 }
@@ -594,11 +899,38 @@ write_local_pki() { # write_local_pki [rotate]
 cell_id_of() { openssl x509 -in "$1" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= *//p'; }
 
 # --- configuration ----------------------------------------------------------
-write_config() {
-    local docker_path injector_args='' sandbox_args='' browser_args=''
+host_docker() { # the docker the units run, by absolute path
+    local p
+    p=$(command -v "$DOCKER" || echo /usr/bin/docker)
+    case "$p" in /*) printf '%s' "$p" ;; *) printf /usr/bin/docker ;; esac
+}
+
+# render_unit SRC DEST: a unit as this host runs it. Its placeholders:
+# @DOCKER@ the host's docker; @WORKDIR@ --workdir; @MEMORY_MAX@, @CPU_QUOTA@,
+# @TASKS_MAX@ the limits of kodus-cell.slice. A unit that names
+# /var/lib/kodus-cell itself (before @WORKDIR@) gets --workdir there too. A
+# placeholder this script does not know is refused rather than installed.
+render_unit() {
+    local left
+    sed -e "s|@DOCKER@|$(host_docker)|g" -e "s|@WORKDIR@|$WORKDIR_R|g" \
+        -e "s|@MEMORY_MAX@|${SLICE_MEMORY_MAX_MB}M|g" -e "s|@CPU_QUOTA@|${SLICE_CPU_QUOTA}%|g" -e "s|@TASKS_MAX@|$SLICE_TASKS_MAX|g" \
+        -e "s|$DEFAULT_WORKDIR/|$WORKDIR_R/|g" "$1" >"$2"
+    left=$(grep -o '@[A-Z][A-Z_]*@' "$2" | sort -u | tr '\n' ' ' || true)
+    if [ -n "$left" ]; then
+        rm -f "$2"
+        rt_die "$(basename "$1") has placeholders this cell-host.sh does not fill: ${left% } (use the cell-host.sh of the same kodus-installer release as the units)"
+    fi
+}
+
+# stage_config: the release's config and units, written into its own
+# directory only (REL_DIR: cell.yaml, cell.env, cell-reaper.env, systemd/).
+# Nothing the running cell reads changes until apply_release_config: each
+# release keeps the settings and units it ran with, for a rollback too.
+stage_config() {
+    local injector_args='' sandbox_args='' browser_args='' st="$PREFIX$REL_DIR"
     umask 077
-    mkdir -p "$ETC" "$WORKDIR/work" "$WORKDIR/state" "$WORKDIR/mirror-cache"
-    cat >"$ETC/cell.yaml" <<EOF
+    mkdir -p "$st/systemd"
+    cat >"$st/cell.yaml" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh. Paths only, no secret.
 hubUrl: $HUB_URL
 driver: docker-gvisor
@@ -606,7 +938,7 @@ regions: [self-hosted]
 workDir: $WORKDIR_R/work
 stateDir: $WORKDIR_R/state
 gitApi: ${GIT_API:-https://api.github.com}
-metricsAddr: 127.0.0.1:9466
+metricsAddr: 127.0.0.1:$METRICS_PORT
 autoRenew: true
 tls:
   ca: $ETC_R/identity/ca.pem
@@ -632,10 +964,18 @@ EOF
         [ -n "$SANDBOX_CPUS" ] && sandbox_args="$sandbox_args -sandbox-cpus $SANDBOX_CPUS"
     fi
     [ -n "$BROWSER_IMAGE" ] && browser_args="-gvisor-browser-image $BROWSER_IMAGE"
-    cat >"$ETC/cell.env" <<EOF
+    cat >"$st/cell.env" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by the kodus-cell units.
 CELL_ID=$CELL_ID
 KODUS_CELL_RELEASE=$RELEASE
+KODUS_CELL_WORKDIR=$WORKDIR_R
+KODUS_CELL_EXTRA_ARGS="$EXTRA_CELL_ARGS"
+KODUS_CELL_MEMORY_RESERVE_MB=$MEMORY_RESERVE_MB
+KODUS_CELL_MEMORY_ALLOCATABLE_MB=$MEMORY_ALLOCATABLE_MB
+KODUS_CELL_SLICE_MEMORY_MAX_MB=$SLICE_MEMORY_MAX_MB
+KODUS_CELL_SLICE_CPU_QUOTA=$SLICE_CPU_QUOTA
+KODUS_CELL_SLICE_TASKS_MAX=$SLICE_TASKS_MAX
+KODUS_CELL_METRICS_PORT=$METRICS_PORT
 KODUS_CELL_EGRESS_ALLOW=$EGRESS_ALLOW
 KODUS_CELL_SANDBOX_POOL=$SANDBOX_POOL
 KODUS_CELL_SANDBOX_MEMORY_MB=$SANDBOX_MEMORY_MB
@@ -649,30 +989,47 @@ INJECTOR_ENFORCER_IP=$INJECTOR_ENFORCER_IP
 EGRESS_ARGS=
 INJECTOR_DOCKER_ARGS=
 INJECTOR_ARGS="$injector_args"
-CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args"
+CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 -memory-reserve-mb $MEMORY_RESERVE_MB${MEMORY_ALLOCATABLE_MB:+ -memory-allocatable-mb $MEMORY_ALLOCATABLE_MB} $sandbox_args $browser_args${EXTRA_CELL_ARGS:+ $EXTRA_CELL_ARGS}"
 EOF
-    cat >"$REAPER_ENV" <<EOF
+    cat >"$st/cell-reaper.env" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by kodus-cell-reaper.service.
 CELL_ID=$CELL_ID
 WORKDIR=$WORKDIR_R/work
 EGRESS=$EGRESS_NAME
 EOF
-    chmod 600 "$ETC/cell.env" "$REAPER_ENV"
-    # Each release keeps the settings it ran with, for rollback.
-    cp "$ETC/cell.env" "$PREFIX$REL_DIR/cell.env"
-    chmod 700 "$WORKDIR/mirror-cache"
-    docker_path=$(command -v "$DOCKER" || echo /usr/bin/docker)
-    case "$docker_path" in /*) ;; *) docker_path=/usr/bin/docker ;; esac
-    mkdir -p "$UNITS"
+    chmod 600 "$st/cell.env" "$st/cell-reaper.env"
     local u
-    # Each release keeps the units it ran with too: a rollback puts them back
-    # (the egress and the injector take flags an older release does not know).
-    mkdir -p "$PREFIX$REL_DIR/systemd"
-    for u in $UNIT_NAMES; do
-        sed "s|@DOCKER@|$docker_path|g" "$RT_DATA/cell/systemd/$u" >"$UNITS/$u"
-        chmod 644 "$UNITS/$u"
-        cp "$UNITS/$u" "$PREFIX$REL_DIR/systemd/$u"
+    for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
+        [ -f "$RT_DATA/cell/systemd/$u" ] || continue
+        render_unit "$RT_DATA/cell/systemd/$u" "$st/systemd/$u"
+        chmod 644 "$st/systemd/$u"
     done
+}
+
+# apply_release_config DIR: what DIR (a release directory, under PREFIX)
+# staged becomes what the units read. A release from before a file was kept
+# leaves the current one (and says so for the units: the egress and the
+# injector take flags an older release does not know).
+apply_release_config() {
+    local d=$1 u
+    umask 077
+    mkdir -p "$ETC" "$UNITS" "$WORKDIR/work" "$WORKDIR/state" "$WORKDIR/mirror-cache"
+    chmod 700 "$WORKDIR/mirror-cache"
+    [ ! -s "$d/cell.yaml" ] || cp "$d/cell.yaml" "$ETC/cell.yaml"
+    [ ! -s "$d/cell.env" ] || cp "$d/cell.env" "$ETC/cell.env"
+    [ ! -s "$d/cell-reaper.env" ] || cp "$d/cell-reaper.env" "$REAPER_ENV"
+    if [ -d "$d/systemd" ]; then
+        for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
+            if [ -s "$d/systemd/$u" ]; then
+                cp "$d/systemd/$u" "$UNITS/$u"
+                chmod 644 "$UNITS/$u"
+            else
+                rm -f "${UNITS:?}/${u:?}"
+            fi
+        done
+    else
+        rt_warn "${d#"$PREFIX"} kept no units: the current ones stay, and they pass flags (-injector-addr, -trusted-proxies, -cell-ca-cert) a release before them does not know."
+    fi
 }
 
 # --- enrollment -------------------------------------------------------------
@@ -704,10 +1061,48 @@ register_cell() {
     mkdir -p "$ETC/identity"
     # The token goes in the environment, never on the command line. No
     # -topology: the cell registers with the token's (made in Settings → Cells).
-    KODUS_CELL_REGISTRATION_TOKEN=$token "$PREFIX$(readlink "$OPT/current")/bin/cell" register -hub "$(hub_https)" -ca "$ETC/hub-ca.pem" \
+    KODUS_CELL_REGISTRATION_TOKEN=$token "$PREFIX$REL_DIR/bin/cell" register -hub "$(hub_https)" -ca "$ETC/hub-ca.pem" \
         -out "$ETC/identity"
     CELL_ID=$(cell_id_of "$ETC/identity/cert.pem")
     [ -n "$CELL_ID" ] || rt_die "cell register wrote no certificate"
+}
+
+# --- drain --------------------------------------------------------------------
+# The agent has no drain mode: on SIGTERM it releases its claims, and the Runs
+# on them end. So a restart waits until its /metrics counts no claim
+# acquiring, ready or held (cell_claims{state}); new claims can still arrive
+# meanwhile, and the wait starts over on them.
+live_claims() { # the claims live now; fails when /metrics does not answer
+    local port
+    port=$(rt_env_get "$ETC/cell.env" KODUS_CELL_METRICS_PORT)
+    curl -fsS --max-time 5 "http://127.0.0.1:${port:-$DEFAULT_METRICS_PORT}/metrics" 2>/dev/null |
+        awk '/^cell_claims[{]/ && /state="(acquiring|ready|held)"/ { n += $NF } END { printf "%d", n }'
+}
+
+drain_claims() {
+    local n deadline
+    case "$DRAIN_TIMEOUT_MIN" in '' | *[!0-9]*) rt_die "--drain-timeout $DRAIN_TIMEOUT_MIN: whole minutes" ;; esac
+    if [ "$DRY_RUN" = 1 ]; then
+        printf '[dry-run] wait up to %s min for the claims live on this cell to end\n' "$DRAIN_TIMEOUT_MIN"
+        return 0
+    fi
+    if ! n=$(live_claims); then
+        rt_warn "the agent's /metrics does not answer (is the cell running?): restarting without counting its claims"
+        return 0
+    fi
+    if [ "$FORCE" = 1 ]; then
+        [ "$n" = 0 ] || rt_warn "$n claim(s) live on this cell: restarting anyway (--force); their Runs end"
+        return 0
+    fi
+    deadline=$(($(date +%s) + DRAIN_TIMEOUT_MIN * 60))
+    while [ "$n" != 0 ]; do
+        [ "$(date +%s)" -lt "$deadline" ] ||
+            rt_die "$n claim(s) still live on this cell after ${DRAIN_TIMEOUT_MIN} min: nothing was restarted. Wait for them (cell-host.sh status), or --force to end their Runs now"
+        rt_info "$n claim(s) live on this cell; waiting for them to end (up to ${DRAIN_TIMEOUT_MIN} min; --force restarts now)..."
+        sleep 15
+        n=$(live_claims) || n=0
+    done
+    rt_info "No claim live on this cell."
 }
 
 start_units() {
@@ -769,6 +1164,8 @@ cmd_install() {
     [ -n "$HUB_URL" ] || rt_die "the bundle names no HUB_URL"
     run_checks skip-runsc
     report "docker-gvisor (before runsc)" || exit 1
+    begin_dry_run
+    discard_dry_run_leftovers
     install_gvisor
     if [ "$DRY_RUN" = 0 ]; then
         run_checks
@@ -779,12 +1176,16 @@ cmd_install() {
     mkdir -p "$ETC" "$OPT/releases"
     cp "$HUB_CA" "$ETC/hub-ca.pem"
     install_binaries "$CELL_SOURCE"
-    activate_release
     build_observer_image
     register_cell
     write_local_pki
-    write_config
+    stage_config
+    activate_release
     start_units
+    if [ "$DRY_RUN" = 1 ]; then
+        rt_ok "Dry run of the install done: nothing on this host changed; what it would write is under $DRY_RUN_STAGE."
+        return 0
+    fi
     rt_ok "Cell $CELL_ID installed (release $RELEASE, $(readlink "$OPT/current"))."
     rt_info "Verify: journalctl -u kodus-cell -f (cell.hello, alerts.source_available); the Runtime screens list the cell."
 }
@@ -803,42 +1204,46 @@ cmd_upgrade() {
     OPENBAO_ADDR=$(printf '%s' "$inj" | sed -n 's/.*-openbao-addr \([^ ]*\).*/\1/p')
     run_checks
     report docker-gvisor || exit 1
+    begin_dry_run
     resolve_images
+    # Everything of the new release is staged beside the running one; only
+    # then does current move, and the cell restart.
     install_binaries "$CELL_SOURCE"
-    activate_release
     build_observer_image
-    write_config
+    stage_config
+    drain_claims
+    activate_release
     # The deploy order of the Runtime: injector, egress, then the agent (the
     # agent refuses work until both alert feeds answer).
     run "$SYSTEMCTL" daemon-reload
     run "$SYSTEMCTL" restart kodus-cell.target
+    if [ "$DRY_RUN" = 1 ]; then
+        rt_ok "Dry run of the upgrade done: nothing on this host changed; what it would write is under $DRY_RUN_STAGE."
+        return 0
+    fi
     rt_ok "Cell $CELL_ID now runs $(readlink "$OPT/current"); 'cell-host.sh rollback' returns to $(readlink "$OPT/previous" 2>/dev/null || echo none)."
 }
 
 cmd_rollback() {
     require_root
+    begin_dry_run
     local prev cur
     prev=$(readlink "$OPT/previous" 2>/dev/null) || rt_die "no previous release to roll back to"
     cur=$(readlink "$OPT/current")
+    drain_claims
     ln -sfn "$prev" "$OPT/current"
     ln -sfn "$cur" "$OPT/previous"
-    # The images it ran with (observer, builder, sandbox) come back with it.
-    [ -s "$PREFIX$prev/cell.env" ] && cp "$PREFIX$prev/cell.env" "$ETC/cell.env"
-    local u
-    if [ -d "$PREFIX$prev/systemd" ]; then
-        for u in $UNIT_NAMES; do
-            [ -s "$PREFIX$prev/systemd/$u" ] && cp "$PREFIX$prev/systemd/$u" "$UNITS/$u"
-        done
-        run "$SYSTEMCTL" daemon-reload
-    else
-        rt_warn "$prev kept no units: the current ones stay, and they pass flags (-injector-addr, -trusted-proxies, -cell-ca-cert) a release before them does not know."
-    fi
+    # The images it ran with (observer, builder, sandbox), its config and
+    # its units come back with it.
+    apply_release_config "$PREFIX$prev"
+    run "$SYSTEMCTL" daemon-reload
     run "$SYSTEMCTL" restart kodus-cell.target
     rt_ok "Cell restarted on $prev."
 }
 
 cmd_rotate() {
     require_root
+    begin_dry_run
     CELL_ID=$(rt_env_get "$ETC/cell.env" CELL_ID)
     [ -n "$CELL_ID" ] || rt_die "no cell installed here"
     write_local_pki rotate
@@ -854,7 +1259,7 @@ cmd_status() {
         printf '%-28s %s\n' "$u" "$("$SYSTEMCTL" is-active "$u" 2>/dev/null || true)"
     done
     if command -v curl >/dev/null 2>&1; then
-        curl -fsS --max-time 5 http://127.0.0.1:9466/metrics 2>/dev/null | grep -E '^cell_(claims|free_slots|hub_connected|deadman)' || true
+        curl -fsS --max-time 5 "http://127.0.0.1:$(rt_env_get "$ETC/cell.env" KODUS_CELL_METRICS_PORT | grep . || echo "$DEFAULT_METRICS_PORT")/metrics" 2>/dev/null | grep -E '^cell_(claims|free_slots|hub_connected|deadman)' || true
     fi
 }
 
@@ -882,23 +1287,38 @@ cmd_uninstall() {
         # Whatever the agent left: its machines and networks carry its label.
         "$DOCKER" ps -aq --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" rm -f -v >/dev/null 2>&1 || true
         "$DOCKER" network ls -q --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" network rm >/dev/null 2>&1 || true
+        "$DOCKER" volume ls -q --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" volume rm >/dev/null 2>&1 || true
     fi
+    local images runsc_mine=0
+    images=$(manifest_images)
+    manifest_has runsc && runsc_mine=1
     local u
-    for u in $UNIT_NAMES; do run rm -f "$UNITS/$u"; done
+    for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do run rm -f "$UNITS/$u"; done
     run "$SYSTEMCTL" daemon-reload
     if [ "$PURGE" = 1 ]; then
+        local i
+        for i in $images; do run "$DOCKER" rmi "$i" >/dev/null 2>&1 || true; done
         run rm -rf "$ETC" "$OPT" "$WORKDIR" "$REAPER_ENV"
         rt_info "Removed $ETC_R, $OPT_R, $WORKDIR_R."
     else
         rt_info "Kept $ETC_R (identity), $OPT_R and $WORKDIR_R; --purge removes them."
     fi
-    if [ "$REMOVE_RUNSC" = 1 ]; then
+    if [ "$REMOVE_RUNSC" = 1 ] && [ "$runsc_mine" = 0 ]; then
+        rt_warn "runsc was on this host before the cell ($ETC_R/installed does not list it): kept, with its Docker runtime and gvisor-bin/"
+    elif [ "$REMOVE_RUNSC" = 1 ]; then
         run "$LOCAL_BIN/runsc" uninstall --runtime runsc || true
         run "$SYSTEMCTL" reload docker
         run rm -rf "$LOCAL_BIN/runsc" "$LOCAL_BIN/containerd-shim-runsc-v1" "$SIDECARS"
+        if [ "$DRY_RUN" = 0 ] && [ -f "$ETC/installed" ]; then
+            grep -vx runsc "$ETC/installed" >"$ETC/installed.new" || true
+            mv "$ETC/installed.new" "$ETC/installed"
+        fi
     fi
     rt_ok "Cell ${cell:-?} removed from this host. Revoke it in Kodus too: POST /runtime/cells/${cell:-<id>}/revoke (org owner)."
 }
+
+# Sourced (scripts/runtime/test-cell-host-unit.sh): the functions only.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 case "$COMMAND" in
     check) cmd_check ;;

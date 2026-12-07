@@ -40,3 +40,7 @@ jobs:
       # Without root, nothing started: generated files, compose config, stubs.
       - name: Security regressions
         run: ./scripts/runtime/test-security.sh
+
+      # cell-host.sh's functions under a throwaway root, stub docker and systemctl.
+      - name: Cell host, shared-host safety (no root)
+        run: ./scripts/runtime/test-cell-host-unit.sh

@@ -80,6 +80,8 @@ services:
       - runtime-evidence:/data/runtime-evidence
     networks:
       - kodus-backend-services
+    mem_limit: ${RUNTIME_INIT_MEM_LIMIT:-512m}
+    cpus: ${RUNTIME_INIT_CPUS:-1}
 
   runtime-openbao:
     image: ${KODUS_RUNTIME_OPENBAO_IMAGE:?run scripts/runtime/install.sh, which pins the images}
@@ -124,6 +126,9 @@ services:
       - kodus-backend-services
     restart: unless-stopped
     logging: *runtime-logging
+    # Bounded, so a leak here never takes the product down with it (.env overrides).
+    mem_limit: ${RUNTIME_OPENBAO_MEM_LIMIT:-512m}
+    cpus: ${RUNTIME_OPENBAO_CPUS:-1}
 
   runtime-hub:
     image: ${KODUS_RUNTIME_HUB_IMAGE:?run scripts/runtime/install.sh, which pins the images}
@@ -175,6 +180,8 @@ services:
       - kodus-backend-services
     restart: unless-stopped
     logging: *runtime-logging
+    mem_limit: ${RUNTIME_HUB_MEM_LIMIT:-1g}
+    cpus: ${RUNTIME_HUB_CPUS:-1}
 
   runtime-worker:
     image: ${KODUS_RUNTIME_WORKER_IMAGE:?run scripts/runtime/install.sh, which pins the images}
@@ -233,6 +240,8 @@ services:
       - kodus-backend-services
     restart: unless-stopped
     logging: *runtime-logging
+    mem_limit: ${RUNTIME_WORKER_MEM_LIMIT:-2g}
+    cpus: ${RUNTIME_WORKER_CPUS:-2}
 
 volumes:
   runtime-evidence:

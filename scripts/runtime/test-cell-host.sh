@@ -8,7 +8,9 @@
 #   - a dry run of `install`: gVisor's archive
 #     downloaded and checked against the pinned SHA-512 (a corrupted one is
 #     refused), runsc unpacked and run, the cell's PKI, config and units
-#     written, the units accepted by systemd-analyze;
+#     staged under --dry-run-dir and nothing written on the host; the staged
+#     tree is then copied to / as a real install would leave it, and the
+#     units are accepted by systemd-analyze;
 #   - the real cell release binaries (--cell-bin-dir) take the generated
 #     config and flags: the agent refuses to start for the missing runsc, the
 #     egress and the injector start with the units' arguments and serve TLS
@@ -111,13 +113,17 @@ if [ -d /cellbin ]; then BIN_ARGS=(--cell-bin-dir /cellbin); else
     mkdir -p /tmp/fakebin && for b in cell egress injector observer reaper; do printf '#!/bin/sh\nexit 0\n' >/tmp/fakebin/$b; chmod 755 /tmp/fakebin/$b; done
     BIN_ARGS=(--cell-bin-dir /tmp/fakebin)
 fi
-t "install --dry-run succeeds" sh -c "$CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/install.log 2>&1"
+t "install --dry-run succeeds" sh -c "$CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run --dry-run-dir /tmp/dry >/tmp/install.log 2>&1"
 sed "s/^/      | /" /tmp/install.log | head -60
 t "gVisor archive verified against the pin" has "SHA-512 verified" /tmp/install.log
-t "runsc registered with Docker, applying the containers' seccomp profile (dry run)" has "[dry-run] /usr/local/bin/runsc install --runtime runsc -- --oci-seccomp" /tmp/install.log
+t "runsc registered with Docker, applying the containers' seccomp profile (dry run)" has "[dry-run] /tmp/dry/usr/local/bin/runsc install --runtime runsc -- --oci-seccomp" /tmp/install.log
 t "Docker reloaded, not restarted (dry run)" has "[dry-run] systemctl reload docker" /tmp/install.log
 t "cell register with the token in the env and the token's topology" has "[dry-run] KODUS_CELL_REGISTRATION_TOKEN=<token> /opt/kodus-cell/current/bin/cell register -hub https://hub.example.internal:3410 -ca /etc/kodus/cell/hub-ca.pem -out /etc/kodus/cell/identity" /tmp/install.log
 t "units enabled and started (dry run)" has "[dry-run] systemctl restart kodus-cell.target" /tmp/install.log
+t "the dry run wrote nothing on the host" sh -c 'for p in /etc/kodus /opt/kodus-cell /var/lib/kodus-cell /usr/local/bin/runsc /usr/local/bin/gvisor-bin /etc/systemd/system/kodus-cell.service; do test ! -e $p || { echo "$p written"; exit 1; }; done'
+t "the dry run staged what install would write" test -s /tmp/dry/etc/kodus/cell/cell.env
+# From here on the host holds what a real install would have written.
+cp -a /tmp/dry/. /
 t "runsc runs" sh -c '/usr/local/bin/runsc --version | grep -q "release-20261026.0"'
 t "containerd shim installed" test -x /usr/local/bin/containerd-shim-runsc-v1
 # runsc runs its sidecars (gvisor_sentry, the kernel, among them) from
@@ -126,7 +132,7 @@ t "containerd shim installed" test -x /usr/local/bin/containerd-shim-runsc-v1
 t "gVisor's sidecars installed next to runsc, from the pinned archive" sh -c 'test -x /usr/local/bin/gvisor-bin/gvisor_sentry && test -x /usr/local/bin/gvisor-bin/runsc-metric-server && [ "$(stat -c %a /usr/local/bin/gvisor-bin)" = 755 ]'
 printf 'not the archive' >/tmp/bad.tar.bz2
 t "a corrupted gVisor archive is refused" fails_with "does not match the SHA-512 pinned in runtime/gvisor.tsv" \
-    $CH install --bundle $BUNDLE "${BIN_ARGS[@]}" --min-free-gb 1 --gvisor-archive /tmp/bad.tar.bz2 --dry-run
+    $CH install --bundle $BUNDLE "${BIN_ARGS[@]}" --min-free-gb 1 --gvisor-archive /tmp/bad.tar.bz2 --dry-run --dry-run-dir /tmp/dry-bad
 
 echo "== what install wrote"
 for u in kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer; do
@@ -203,14 +209,17 @@ fi
 
 echo "== upgrade"
 R='{"runc":{},"runsc":{"path":"/usr/local/bin/runsc"}}'
-t "a registered runsc of the pinned release without gvisor-bin/ is reinstalled" sh -c "rm -rf /usr/local/bin/gvisor-bin && STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/reinstall.log 2>&1 && grep -q 'gvisor-bin/ is missing' /tmp/reinstall.log && test -x /usr/local/bin/gvisor-bin/gvisor_sentry"
+t "a registered runsc of the pinned release without gvisor-bin/ is reinstalled" sh -c "rm -rf /usr/local/bin/gvisor-bin && STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run --dry-run-dir /tmp/dry2 >/tmp/reinstall.log 2>&1 && grep -q 'gvisor-bin/ is missing' /tmp/reinstall.log && test -x /tmp/dry2/usr/local/bin/gvisor-bin/gvisor_sentry && test ! -e /usr/local/bin/gvisor-bin"
 t "install --sandbox-memory-mb refuses a size that is not a number" sh -c "! STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --sandbox-memory-mb 4g --dry-run >/tmp/badsize.log 2>&1 && grep -q 'sandbox-memory-mb 4g: a whole number' /tmp/badsize.log"
-t "install --egress-allow sets the allow-list" sh -c "STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --egress-allow registry.example.com --sandbox-memory-mb 4096 --sandbox-cpus 3 --dry-run >/dev/null && grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /etc/kodus/cell/cell.env"
-t "install --sandbox-memory-mb/--sandbox-cpus size the cell's sandboxes" sh -c 'grep -qx KODUS_CELL_SANDBOX_MEMORY_MB=4096 /etc/kodus/cell/cell.env && grep -qx KODUS_CELL_SANDBOX_CPUS=3 /etc/kodus/cell/cell.env && grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /etc/kodus/cell/cell.env'
-t "upgrade --dry-run succeeds" sh -c "STUB_RUNTIMES='$R' $CH upgrade ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/upgrade.log 2>&1 || { tail -20 /tmp/upgrade.log; exit 1; }"
-t "upgrade keeps the allow-list" sh -c "grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /etc/kodus/cell/cell.env && grep -q 'egress-allow registry.example.com' /etc/kodus/cell/cell.env && grep -q '\[dry-run\] systemctl restart kodus-cell.target' /tmp/upgrade.log"
-t "upgrade keeps the sandbox size" sh -c 'grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /etc/kodus/cell/cell.env'
-t "each release keeps the settings it ran with" sh -c 'test -s "$(readlink /opt/kodus-cell/current)/cell.env"'
+t "install --egress-allow sets the allow-list" sh -c "STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --egress-allow registry.example.com --sandbox-memory-mb 4096 --sandbox-cpus 3 --dry-run --dry-run-dir /tmp/dry3 >/dev/null && grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /tmp/dry3/etc/kodus/cell/cell.env"
+t "install --sandbox-memory-mb/--sandbox-cpus size the cell's sandboxes" sh -c 'grep -qx KODUS_CELL_SANDBOX_MEMORY_MB=4096 /tmp/dry3/etc/kodus/cell/cell.env && grep -qx KODUS_CELL_SANDBOX_CPUS=3 /tmp/dry3/etc/kodus/cell/cell.env && grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /tmp/dry3/etc/kodus/cell/cell.env'
+cp -a /tmp/dry3/. /
+cp /etc/kodus/cell/cell.env /tmp/cell.env.before
+t "upgrade --dry-run succeeds" sh -c "STUB_RUNTIMES='$R' $CH upgrade ${BIN_ARGS[*]} --min-free-gb 1 --dry-run --dry-run-dir /tmp/dry4 >/tmp/upgrade.log 2>&1 || { tail -20 /tmp/upgrade.log; exit 1; }"
+t "upgrade --dry-run leaves the installed cell.env" cmp /tmp/cell.env.before /etc/kodus/cell/cell.env
+t "upgrade keeps the allow-list" sh -c "grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /tmp/dry4/etc/kodus/cell/cell.env && grep -q 'egress-allow registry.example.com' /tmp/dry4/etc/kodus/cell/cell.env && grep -q '\[dry-run\] systemctl restart kodus-cell.target' /tmp/upgrade.log"
+t "upgrade keeps the sandbox size" sh -c 'grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /tmp/dry4/etc/kodus/cell/cell.env'
+t "each release keeps the settings it ran with" sh -c 'test -s "/tmp/dry4$(readlink /tmp/dry4/opt/kodus-cell/current)/cell.env"'
 
 echo "== backup and uninstall"
 t "backup writes the identity and config" sh -c "$CH backup --out /tmp/cell-backup.tgz && tar -tzf /tmp/cell-backup.tgz | grep -q etc/kodus/cell/identity/issuer.pem"
