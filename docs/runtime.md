@@ -137,6 +137,7 @@ it yet.
 | gVisor | `runsc` registered as runtime `runsc` | installed by `cell-host.sh` (release pinned in `runtime/gvisor.tsv`) | yes |
 | cgroup | v1 works | v2 (the limits of `kodus-cell.slice` hold) | warning |
 | Disk under `/var/lib/kodus-cell` | 20 GB free | 100 GB on XFS or btrfs (reflink: a PR's build reads the environment's build state through a clone; on ext4 it goes through overlay and most Node builds run twice) | yes |
+| Disk under Docker's data root (`docker info`: Docker Root Dir) | 10 GB free | 40 GB or more: the cell's images and each claim's builds land there, beside every other container of the host (a data root other than `/var/lib/docker`: `--extra-cell-args "-docker-data-root <dir>"`) | yes |
 | Memory | 4 GB the cell may commit (MemTotal less the reserve) | 16 GB for more than one claim at a time | yes |
 | Tools | `curl`, `openssl`, `tar`, `bzip2`, `sha512sum` | | yes |
 | Network | out to the hub (3410), OpenBao (8200), the evidence server (3420), the Git API, and the hosts on the egress allow-list | | the hub is checked |

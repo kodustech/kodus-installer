@@ -384,6 +384,32 @@ test_enforcers_subnet_flag_moves_both_addresses() {
     fails_with "--enforcers-subnet 10.250.0.0/30: a /29" installed --enforcers-subnet 10.250.0.0/30
 }
 
+# Finding: only the workdir's disk was checked; images, build layers and the
+# claims' containers fill Docker's data root, which the customer's other
+# containers share.
+test_check_refuses_a_full_docker_data_root() {
+    new_host
+    export STUB_DOCKER_ROOT=/srv/docker
+    load check
+    settings_defaults
+    bytes_free_gb() { case "$1" in */srv/docker) echo 3 ;; *) echo 500 ;; esac; }
+    existing_parent() { printf '%s' "$1"; }
+    checks MISSING check_disk_gvisor
+    has "Docker's data root /srv/docker has 3 GB free" "$H/found"
+    has "FIX:" "$H/found"
+}
+
+test_check_warns_on_a_tight_docker_data_root() {
+    new_host
+    export STUB_DOCKER_ROOT=/srv/docker
+    load check
+    settings_defaults
+    bytes_free_gb() { case "$1" in */srv/docker) echo 25 ;; *) echo 500 ;; esac; }
+    existing_parent() { printf '%s' "$1"; }
+    checks WARNINGS check_disk_gvisor
+    has "Docker's data root /srv/docker has 25 GB free" "$H/found"
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     trap '[ -z "${H:-}" ] || rm -rf "$H"' EXIT

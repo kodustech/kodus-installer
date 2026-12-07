@@ -397,6 +397,32 @@ check_disk_gvisor() {
     elif [ -n "$free" ] && [ "$free" -lt 100 ]; then
         warn "$WORKDIR_R has ${free} GB free: 100 GB recommended (images, build state, the registry mirror)"
     fi
+    check_docker_root
+}
+
+# Images, build layers and the claims' containers land in Docker's data root,
+# which every other container of the host shares. The cell stops its claims
+# under -disk-min-free-gb (5) there and creates no workload under twice it
+# (kodus-ai apps/runtime-cell/cmd/cell/config.go); it reads /var/lib/docker
+# unless told -docker-data-root.
+DOCKER_ROOT_MIN_FREE_GB=10 DOCKER_ROOT_WARN_FREE_GB=40
+check_docker_root() {
+    local root free
+    root=$("$DOCKER" info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+    [ -n "$root" ] || return 0
+    free=$(bytes_free_gb "$(existing_parent "$PREFIX$root")")
+    [ -n "$free" ] || return 0
+    if [ "$free" -lt "$DOCKER_ROOT_MIN_FREE_GB" ]; then
+        miss "Docker's data root $root has ${free} GB free: the cell creates no workload under ${DOCKER_ROOT_MIN_FREE_GB} GB there, and fills what this host's other containers share. FIX: docker system df, then docker image prune / docker builder prune; or move Docker's data-root (daemon.json) to a larger disk"
+    elif [ "$free" -lt "$DOCKER_ROOT_WARN_FREE_GB" ]; then
+        warn "Docker's data root $root has ${free} GB free: ${DOCKER_ROOT_WARN_FREE_GB} GB or more recommended (the cell's images and each claim's builds). FIX: docker system df, then prune what is unused, or a larger disk"
+    fi
+    if [ "$root" != /var/lib/docker ]; then
+        case " $EXTRA_CELL_ARGS " in
+            *" -docker-data-root "*) ;;
+            *) warn "Docker's data root is $root: the cell's disk watchdog reads /var/lib/docker unless told. FIX: --extra-cell-args \"-docker-data-root $root\"" ;;
+        esac
+    fi
 }
 
 # The memory the cell may commit is checked against one claim of the cell's
