@@ -97,7 +97,9 @@ t "threat: a KODUS_RUNTIME_HUB_IMAGE in the caller's env overrides the pinned hu
 # (in test mode the caller stands in for root: same modes, no chgrp)
 ST=runtime/state
 t "threat: the login user (uid 1000) is handed runtime/state (chown 1000)" sh -c '
-    ! grep -nE "chown (-R )?1000" scripts/runtime/generate.sh scripts/runtime/restore.sh scripts/runtime/install.sh'
+    [ -d runtime/state/pki ] || { echo "no runtime/state generated"; exit 1; }
+    other=$(find runtime/state ! -user "$(id -u)" | head -n3)
+    [ -z "$other" ] || { echo "not the installer'"'"'s (root'"'"'s): $other"; exit 1; }'
 expected_shared() { # the files a container mounts, and every file of the dirs OpenBao mounts
     printf '%s\n' pki/ca.pem pki/ca.key pki/hub.pem pki/hub.key pki/worker-ca.pem pki/worker.pem pki/worker.key openbao/ca.pem pki/pg-ca.pem
     (cd "$ST" && find openbao/server openbao/policies -type f)
@@ -163,7 +165,6 @@ t "threat: a backup archive with a symlink makes restore write outside runtime/s
     out=$(KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_STATE="$0/rs-parent/state" ./scripts/runtime/restore.sh --from "$0/bk" --unseal-key "$0/bk.key" 2>&1)
     [ ! -e "$0/rs-parent/state/cell-host/cell-host.conf" ] && [ ! -e "$0/restore-target" ] || { echo "the link was restored"; exit 1; }
     printf "%s" "$out" | grep -F "not a regular file or directory" >/dev/null || { echo "not refused: $out"; exit 1; }' "$TMP"
-t "threat: restore keeps the archive's owner (uid 1000) on the restored files" sh -c 'grep -n -- "--no-same-owner" scripts/runtime/restore.sh >/dev/null'
 
 # --- the evidence server speaks plain HTTP: loopback unless said otherwise -------
 gen_at() { local dir=$1; shift; tm env KODUS_RUNTIME_STATE="$TMP/$dir" ./scripts/runtime/generate.sh --hub-host kodus-hub "$@"; }
@@ -302,6 +303,49 @@ upgrade_fails_after_stop() {
         { cat "$TMP/upgrade-docker.log" "$TMP/up.out"; return 1; }
 }
 t "threat: a failure after the runtime-worker stopped leaves it stopped" upgrade_fails_after_stop
+
+# Crafted archives (python's tarfile writes what tar refuses to): each entry
+# kind check_archive must refuse, next to valid dumps and the unseal key.
+craft() { # craft DIR KIND: DIR/runtime-state.tar.gz with one bad entry of KIND
+    mkdir -p "$1" && printf d >"$1/kodus_runtime.dump" && printf d >"$1/kodus_openbao.dump"
+    python3 -I - "$1/runtime-state.tar.gz" "$2" <<'PY'
+import io, sys, tarfile
+out, kind = sys.argv[1], sys.argv[2]
+with tarfile.open(out, "w:gz") as t:
+    def add(name, data=b"x", **kw):
+        i = tarfile.TarInfo(name); i.size = len(data); i.uid = kw.get("uid", 0); i.mode = kw.get("mode", 0o600)
+        t.addfile(i, io.BytesIO(data))
+    add("./openbao/server/api-secret-id", uid=1000, mode=0o666)
+    add("./settings.env", b"RUNTIME_HUB_HOST=kodus-hub\n", uid=1000, mode=0o666)
+    add("./compose.env", b"KODUS_RUNTIME_RELEASE=unreleased\n", uid=1000, mode=0o666)
+    if kind == "hardlink":
+        i = tarfile.TarInfo("./cell-host/cell-host.conf"); i.type = tarfile.LNKTYPE; i.linkname = "../../outside"; t.addfile(i)
+    elif kind == "absolute":
+        add("/tmp/kodus-runtime-restore-escape")
+    elif kind == "dotdot":
+        add("./../restore-escape")
+PY
+}
+restore_from() { tm env PATH="$TMP/upbin:$PATH" UPGRADE_DOCKER_LOG="$TMP/restore-docker.log" KODUS_RUNTIME_STATE="$TMP/$1-state" \
+    ./scripts/runtime/restore.sh --from "$TMP/$1" --unseal-key "$TMP/bk.key" --credentials "$TMP/no-such-credentials"; }
+restore_refuses() { # restore_refuses KIND TEXT
+    craft "$TMP/arch-$1" "$1"
+    fails_with "$2" restore_from "arch-$1" || return 1
+    [ ! -e "$TMP/arch-$1-state/settings.env" ] || { echo "extracted"; return 1; }
+}
+t "threat: a backup archive with a hard link makes restore write outside runtime/state" restore_refuses hardlink "not a regular file or directory"
+t "threat: a backup archive with an absolute path makes restore write outside runtime/state" restore_refuses absolute "outside the state directory"
+t "threat: a backup archive with a .. path makes restore write outside runtime/state" restore_refuses dotdot "outside the state directory"
+restore_owner_modes() { # a valid archive of uid 1000, mode 0666 files: restored as root's (here: the caller's), unreadable by others
+    craft "$TMP/arch-ok" none
+    restore_from arch-ok >"$TMP/restore.out" 2>&1 || { cat "$TMP/restore.out"; return 1; }
+    local f=$TMP/arch-ok-state/settings.env
+    [ -f "$f" ] || { echo "not restored"; cat "$TMP/restore.out"; return 1; }
+    [ -z "$(find "$TMP/arch-ok-state" ! -user "$(id -u)")" ] || { echo "a file keeps the archive's owner"; return 1; }
+    [ -z "$(find "$TMP/arch-ok-state" -type f -perm -004)" ] && [ -z "$(find "$TMP/arch-ok-state" -perm -002)" ] ||
+        { echo "a restored file is readable or writable by others"; ls -lR "$TMP/arch-ok-state"; return 1; }
+}
+t "threat: restore keeps the archive's owner (uid 1000) and modes on the restored files" restore_owner_modes
 
 # --- db-init.sh: passwords through psql's environment, never its argv ---------
 mkdir -p "$TMP/stubbin"

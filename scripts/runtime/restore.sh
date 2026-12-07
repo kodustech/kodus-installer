@@ -46,15 +46,24 @@ check_archive() {
     bad=$(tar -tzf "$1" | grep -E '^/|(^|/)\.\.(/|$)' | head -n1 || true)
     [ -z "$bad" ] || rt_die "$1 holds a path outside the state directory: $bad"
 }
-check_archive "$FROM/runtime-state.tar.gz"
+# Validated and extracted from copies in a directory only root can write: the
+# archives under --from (or next to the key) could be swapped between the
+# check and the extraction by whoever owns that directory.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/kodus-runtime-restore.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+cp "$FROM/runtime-state.tar.gz" "$WORK/state.tar.gz"
+STATE_ARCHIVE="$WORK/state.tar.gz"
+check_archive "$STATE_ARCHIVE"
 # The AppRole secret-ids: kept apart with the unseal key since they log in to
 # the vault; only these three files.
 [ -n "$CRED" ] || CRED="$KEY.credentials.tar.gz"
 if [ -f "$CRED" ]; then
+    cp "$CRED" "$WORK/credentials.tar.gz"
+    CRED="$WORK/credentials.tar.gz"
     check_archive "$CRED"
     bad=$(tar -tzf "$CRED" | sed 's|^\./||' | grep -vxE '|openbao/?|openbao/server/?|openbao/server/(api|hub|admin)-secret-id' | head -n1 || true)
-    [ -z "$bad" ] || rt_die "$CRED holds $bad: it only ever holds the AppRole secret-ids"
-elif tar -tzf "$FROM/runtime-state.tar.gz" | grep -E '(^|/)openbao/server/api-secret-id$' >/dev/null; then
+    [ -z "$bad" ] || rt_die "the credentials archive holds $bad: it only ever holds the AppRole secret-ids"
+elif tar -tzf "$STATE_ARCHIVE" | grep -E '(^|/)openbao/server/api-secret-id$' >/dev/null; then
     CRED=''
 else
     rt_die "the AppRole credentials ($CRED) are missing: backup.sh writes them next to the unseal key (--credentials <file>)"
@@ -65,7 +74,7 @@ if [ -f "$RT_STATE/compose.env" ]; then
 fi
 # Root's files whatever the archive says (a backup of an older install has
 # uid 1000 on them).
-tar -C "$RT_STATE" --no-same-owner --no-same-permissions -xzf "$FROM/runtime-state.tar.gz"
+tar -C "$RT_STATE" --no-same-owner --no-same-permissions -xzf "$STATE_ARCHIVE"
 [ -z "$CRED" ] || tar -C "$RT_STATE" --no-same-owner --no-same-permissions -xzf "$CRED"
 rt_state_guard
 mkdir -p "$RT_STATE/openbao/server"
