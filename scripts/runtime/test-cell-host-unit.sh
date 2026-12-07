@@ -216,7 +216,8 @@ test_custom_workdir_reaches_the_egress_mirror_cache() {
     new_host
     installed --workdir /srv/kodus-cell
     has "-v /srv/kodus-cell/mirror-cache:/var/cache/kodus-mirror" "$UNITS/kodus-cell-egress.service"
-    hasnt "/var/lib/kodus-cell" "$UNITS/kodus-cell-egress.service"
+    grep -v '^#' "$UNITS/kodus-cell-egress.service" >"$H/egress-directives"
+    hasnt "/var/lib/kodus-cell" "$H/egress-directives"
     # And the copy the release keeps for a rollback.
     has "-v /srv/kodus-cell/mirror-cache:" "$H/root$(readlink "$OPT/current")/systemd/kodus-cell-egress.service"
 }
@@ -336,11 +337,36 @@ test_cell_slice_settings_are_flags_and_survive_upgrade() {
     has "TasksMax=2048" "$UNITS/kodus-cell.slice"
 }
 
-test_units_without_a_slice_still_install() {
+# Finding: the vendored units ran the agent, egress and injector outside any
+# slice, so nothing bounded them on a shared host. kodus-ai's units name
+# kodus-cell.slice; the slice is started by them and must never be enabled
+# or started on its own (its header says so).
+test_cell_units_run_in_the_slice_never_enabled_on_its_own() {
     new_host
     installed
-    [ ! -e "$UNITS/kodus-cell.slice" ]
-    test -s "$UNITS/kodus-cell.service"
+    test -s "$UNITS/kodus-cell.slice"
+    if grep -E '@[A-Z_]+@' "$UNITS/kodus-cell.slice"; then echo "a placeholder is left"; return 1; fi
+    local u
+    for u in kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service; do
+        has "Slice=kodus-cell.slice" "$UNITS/$u"
+    done
+    hasnt "kodus-cell.slice" "$H/systemctl.log"
+}
+
+# Finding: the egress and the injector (which holds org secrets) ran as root
+# with every capability, next to every claim.
+test_enforcers_run_unprivileged() {
+    new_host
+    installed
+    local u
+    for u in kodus-cell-egress.service kodus-cell-injector.service; do
+        has "--user 65532:65532 --cap-drop ALL --security-opt no-new-privileges" "$UNITS/$u"
+        has "NoNewPrivileges=yes" "$UNITS/$u"
+    done
+    has "chown -R 65532:65532 /etc/kodus/cell/injector" "$UNITS/kodus-cell-injector.service"
+    has "chown -R 65532:65532 $DEFAULT_WORKDIR/mirror-cache /etc/kodus/cell/egress" "$UNITS/kodus-cell-egress.service"
+    # The cell keeps its host's build cache unless the operator asks.
+    hasnt "-gvisor-prune-host-build-cache" "$ETC/cell.env"
 }
 
 # Finding: every cell host held one injector AppRole (from the bundle) whose

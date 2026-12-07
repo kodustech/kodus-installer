@@ -1,4 +1,4 @@
-# Vendored from kodustech/kodus-ai@d54740179f (kr-runtime-ee-license) apps/runtime-cell/deploy/docker-gvisor/kodus-cell-reaper.service.
+# Vendored from kodustech/kodus-ai@0765964dfb (sec/all) apps/runtime-cell/deploy/docker-gvisor/kodus-cell-reaper.service.
 # Re-sync with scripts/runtime/sync-from-kodus-ai.sh; do not edit by hand.
 # The docker-gvisor cell's independent reaper (S-08): one pass destroys every
 # machine of the cell past kodus:hard-expires (holder, compose project,

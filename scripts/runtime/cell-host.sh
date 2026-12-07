@@ -100,9 +100,10 @@ UNITS="$PREFIX/etc/systemd/system"
 REAPER_ENV_R=/etc/kodus/cell-reaper.env
 REAPER_ENV="$PREFIX$REAPER_ENV_R"
 LOCAL_BIN="$PREFIX/usr/local/bin"
-UNIT_NAMES="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer"
-# Units a cell release ships only from some version on: installed when present.
-OPTIONAL_UNIT_NAMES="kodus-cell.slice"
+# kodus-ai apps/runtime-cell/deploy/docker-gvisor (runtime/cell/systemd). The
+# slice is started by the units that name it (Slice=kodus-cell.slice): it is
+# installed, never enabled or started on its own.
+UNIT_NAMES="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell.slice kodus-cell-reaper.service kodus-cell-reaper.timer"
 EGRESS_NAME=kodus-cell-egress
 INJECTOR_NAME=kodus-cell-injector
 # The internal network the egress reaches the injector on, with fixed
@@ -910,11 +911,12 @@ host_docker() { # the docker the units run, by absolute path
     case "$p" in /*) printf '%s' "$p" ;; *) printf /usr/bin/docker ;; esac
 }
 
-# render_unit SRC DEST: a unit as this host runs it. Its placeholders:
-# @DOCKER@ the host's docker; @WORKDIR@ --workdir; @MEMORY_MAX@, @CPU_QUOTA@,
-# @TASKS_MAX@ the limits of kodus-cell.slice. A unit that names
-# /var/lib/kodus-cell itself (before @WORKDIR@) gets --workdir there too. A
-# placeholder this script does not know is refused rather than installed.
+# render_unit SRC DEST: a unit as this host runs it. Its placeholders (each
+# unit's header lists its own; substituted in comments too): @DOCKER@ the
+# host's docker; @WORKDIR@ --workdir; @MEMORY_MAX@, @CPU_QUOTA@, @TASKS_MAX@
+# the limits of kodus-cell.slice. A unit that names /var/lib/kodus-cell
+# itself (before @WORKDIR@) gets --workdir there too. A placeholder left over
+# (one this script does not know) is refused rather than installed.
 render_unit() {
     local left
     sed -e "s|@DOCKER@|$(host_docker)|g" -e "s|@WORKDIR@|$WORKDIR_R|g" \
@@ -1004,7 +1006,7 @@ EGRESS=$EGRESS_NAME
 EOF
     chmod 600 "$st/cell.env" "$st/cell-reaper.env"
     local u
-    for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
+    for u in $UNIT_NAMES; do
         [ -f "$RT_DATA/cell/systemd/$u" ] || continue
         render_unit "$RT_DATA/cell/systemd/$u" "$st/systemd/$u"
         chmod 644 "$st/systemd/$u"
@@ -1024,7 +1026,7 @@ apply_release_config() {
     [ ! -s "$d/cell.env" ] || cp "$d/cell.env" "$ETC/cell.env"
     [ ! -s "$d/cell-reaper.env" ] || cp "$d/cell-reaper.env" "$REAPER_ENV"
     if [ -d "$d/systemd" ]; then
-        for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
+        for u in $UNIT_NAMES; do
             if [ -s "$d/systemd/$u" ]; then
                 cp "$d/systemd/$u" "$UNITS/$u"
                 chmod 644 "$UNITS/$u"
@@ -1298,7 +1300,7 @@ cmd_uninstall() {
     images=$(manifest_images)
     manifest_has runsc && runsc_mine=1
     local u
-    for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do run rm -f "$UNITS/$u"; done
+    for u in $UNIT_NAMES; do run rm -f "$UNITS/$u"; done
     run "$SYSTEMCTL" daemon-reload
     if [ "$PURGE" = 1 ]; then
         local i

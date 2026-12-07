@@ -101,7 +101,8 @@ t "a refused evidence URL writes no state" test ! -e /tmp/cp/runtime/state/setti
 t "the default evidence URL holds for a one-label hub host (plain HTTP, said so)" sh -c 'KODUS_RUNTIME_STATE=/tmp/state-one-label /tmp/cp/scripts/runtime/generate.sh --hub-host kodus-hub --openbao-host 10.20.30.40 --evidence-insecure-http >/dev/null 2>&1 && grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420 /tmp/state-one-label/settings.env'
 t "generate.sh as root" /tmp/cp/scripts/runtime/generate.sh --hub-host hub.example.internal --openbao-host 10.20.30.40 --evidence-url https://runtime-evidence.example.internal
 t "the evidence URL given is the one kept" grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=https://runtime-evidence.example.internal /tmp/cp/runtime/state/settings.env
-t "state owned by uid 1000" sh -c '[ "$(stat -c %u /tmp/cp/runtime/state/secrets.env)" = 1000 ]'
+t "state owned by root" sh -c '[ "$(stat -c %u /tmp/cp/runtime/state/secrets.env)" = 0 ]'
+t "the cell-host bundle holds no OpenBao credential" sh -c '! ls /tmp/cp/runtime/state/cell-host | grep -E "role-id|secret-id"'
 BUNDLE=/tmp/cp/runtime/state/cell-host
 
 echo "== install --dry-run (docker-gvisor)"
@@ -120,6 +121,7 @@ t "runsc registered with Docker, applying the containers' seccomp profile (dry r
 t "Docker reloaded, not restarted (dry run)" has "[dry-run] systemctl reload docker" /tmp/install.log
 t "cell register with the token in the env and the token's topology" has "[dry-run] KODUS_CELL_REGISTRATION_TOKEN=<token> /opt/kodus-cell/current/bin/cell register -hub https://hub.example.internal:3410 -ca /etc/kodus/cell/hub-ca.pem -out /etc/kodus/cell/identity" /tmp/install.log
 t "units enabled and started (dry run)" has "[dry-run] systemctl restart kodus-cell.target" /tmp/install.log
+t "kodus-cell.slice is never enabled or started on its own (dry run)" sh -c '! grep "^\[dry-run\] systemctl .*kodus-cell.slice" /tmp/install.log'
 t "the dry run wrote nothing on the host" sh -c 'for p in /etc/kodus /opt/kodus-cell /var/lib/kodus-cell /usr/local/bin/runsc /usr/local/bin/gvisor-bin /etc/systemd/system/kodus-cell.service; do test ! -e $p || { echo "$p written"; exit 1; }; done'
 t "the dry run staged what install would write" test -s /tmp/dry/etc/kodus/cell/cell.env
 # From here on the host holds what a real install would have written.
@@ -135,23 +137,25 @@ t "a corrupted gVisor archive is refused" fails_with "does not match the SHA-512
     $CH install --bundle $BUNDLE "${BIN_ARGS[@]}" --min-free-gb 1 --gvisor-archive /tmp/bad.tar.bz2 --dry-run --dry-run-dir /tmp/dry-bad
 
 echo "== what install wrote"
-for u in kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer; do
+for u in kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell.slice kodus-cell-reaper.service kodus-cell-reaper.timer; do
     t "unit $u" test -s /etc/systemd/system/$u
 done
-t "units name the real docker path" sh -c '! grep -l @DOCKER@ /etc/systemd/system/kodus-cell-*.service && grep -q "ExecStart=/usr/bin/docker start -a" /etc/systemd/system/kodus-cell-egress.service'
+t "units name the real docker path, no placeholder left" sh -c '! grep -lE "@[A-Z_]+@" /etc/systemd/system/kodus-cell* && grep -q "ExecStart=/usr/bin/docker start -a" /etc/systemd/system/kodus-cell-egress.service'
+t "the agent, egress and injector run in kodus-cell.slice" sh -c 'for u in kodus-cell kodus-cell-egress kodus-cell-injector; do grep -qx Slice=kodus-cell.slice /etc/systemd/system/$u.service || exit 1; done'
+t "the egress and the injector run as uid 65532 with no capability, and own their config" sh -c 'for u in egress injector; do U=/etc/systemd/system/kodus-cell-$u.service; grep -qF -- "--user 65532:65532 --cap-drop ALL --security-opt no-new-privileges" $U && grep -q "chown -R 65532:65532 .*/etc/kodus/cell/$u" $U || exit 1; done'
 t "reaper runs the binary the release ships (not /usr/local/bin/kodus-reaper)" has "ExecStart=/opt/kodus-cell/current/bin/reaper -once" /etc/systemd/system/kodus-cell-reaper.service
 t "reaper binary exists at that path" test -x /opt/kodus-cell/current/bin/reaper
 printf '[Unit]\nDescription=stub\n[Service]\nExecStart=/bin/true\n' >/etc/systemd/system/docker.service
-t "systemd-analyze verify accepts the units" sh -c 'cd /etc/systemd/system && systemd-analyze verify kodus-cell.target kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service kodus-cell-reaper.service kodus-cell-reaper.timer'
+t "systemd-analyze verify accepts the units" sh -c 'cd /etc/systemd/system && systemd-analyze verify kodus-cell.target kodus-cell.slice kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service kodus-cell-reaper.service kodus-cell-reaper.timer'
 t "cell.yaml: the hub verified with the hub CA, the enforcers with the cell-local CA" sh -c 'grep -q "hubUrl: wss://hub.example.internal:3410/cells" /etc/kodus/cell/cell.yaml && grep -qx "  ca: /etc/kodus/cell/identity/ca.pem" /etc/kodus/cell/cell.yaml && grep -qx "  localCa: /etc/kodus/cell/local-ca.pem" /etc/kodus/cell/cell.yaml'
 t "no single trust bundle of both CAs is written" test ! -e /etc/kodus/cell/trust.pem
 spki() { openssl x509 -in "$1" -noout -pubkey | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1; }
 t "hub CA, cell-local CA and injector CA are three different keys" sh -c "[ \$(printf '%s\n' $(spki /etc/kodus/cell/identity/ca.pem) $(spki /etc/kodus/cell/local-ca.pem) $(spki /etc/kodus/cell/injector/cell-ca.pem) | sort -u | wc -l) = 3 ]"
 t "egress and injector trust the hub's issuer for the agent" sh -c 'cmp /etc/kodus/cell/egress/ca.pem /etc/kodus/cell/identity/issuer.pem && cmp /etc/kodus/cell/injector/ca.pem /etc/kodus/cell/identity/issuer.pem'
 t "egress certificate chains to the cell-local CA" openssl verify -CAfile /etc/kodus/cell/local-ca.pem /etc/kodus/cell/egress/cert.pem
-t "injector holds the OpenBao AppRole, 0600" sh -c '[ "$(stat -c %a /etc/kodus/cell/injector/openbao-injector-secret-id)" = 600 ]'
+t "the injector holds no OpenBao AppRole (the hub mints a token per claim), only OpenBao's CA" sh -c '! ls /etc/kodus/cell/injector | grep -E "role-id|secret-id" && test -s /etc/kodus/cell/injector/openbao-ca.pem'
 t "private keys are 0600" sh -c '! find /etc/kodus/cell -name "*.key*" ! -perm 600 | grep -q .'
-t "cell.env names OpenBao for the injector" has "-openbao-addr https://10.20.30.40:8200" /etc/kodus/cell/cell.env
+t "cell.env names OpenBao for the injector, with no AppRole" sh -c 'grep -qF -- "-openbao-addr https://10.20.30.40:8200 -openbao-ca /etc/kodus/injector/openbao-ca.pem" /etc/kodus/cell/cell.env && ! grep -q "role-id-file" /etc/kodus/cell/cell.env'
 t "cell.env pins the sandbox and builder images by digest" sh -c 'grep -q "gvisor-sandbox-image example.invalid/kodus-runtime-sandbox@sha256:" /etc/kodus/cell/cell.env && grep -q "gvisor-builder-image example.invalid/kodus-runtime-builder@sha256:" /etc/kodus/cell/cell.env'
 t "cell.env names the enforcers network the egress reaches the injector on" sh -c 'grep -qx ENFORCERS_SUBNET=10.214.0.0/29 /etc/kodus/cell/cell.env && grep -qx EGRESS_ENFORCER_IP=10.214.0.2 /etc/kodus/cell/cell.env && grep -qx INJECTOR_ENFORCER_IP=10.214.0.3 /etc/kodus/cell/cell.env'
 t "the injector listens on that network and trusts the egress's address only" sh -c 'U=/etc/systemd/system/kodus-cell-injector.service; grep -qF -- "-listen \${INJECTOR_ENFORCER_IP}:8443 -trusted-proxies \${EGRESS_ENFORCER_IP}" $U && grep -qF "network connect --ip \${INJECTOR_ENFORCER_IP} kodus-cell-enforcers kodus-cell-injector" $U && grep -q "ExecStart=/usr/bin/docker start -a kodus-cell-injector" $U'
@@ -173,6 +177,10 @@ if [ -d /cellbin ]; then
     openssl x509 -req -in /tmp/c.csr -CA $I/issuer.pem -CAkey $I/.dry-ca.key -CAcreateserial -days 1 -extfile /tmp/c.ext -out $I/cert.pem 2>/dev/null
     # shellcheck source=/dev/null
     set -a && . /etc/kodus/cell/cell.env && set +a
+    # The dry run built no observer image (the docker here is a stub), so its
+    # tag is not resolved to an image id as a real install does (pinned), and
+    # the cell refuses a tag: an id in its place.
+    CELL_ARGS=$(printf '%s' "$CELL_ARGS" | sed -E "s#-gvisor-observer-image kodus-cell-observer:[^ ]+#-gvisor-observer-image sha256:$(printf '%064d' 3)#")
     # The docker -v mounts of the units, as paths on this container.
     ln -sfn /etc/kodus/cell/egress /etc/kodus/egress
     ln -sfn /etc/kodus/cell/injector /etc/kodus/injector
