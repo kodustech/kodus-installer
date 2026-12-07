@@ -222,5 +222,33 @@ t "  ... psql reads each password with \\getenv" sh -c '
         grep -Fx "\\getenv $v" "$0/psql-stdin.log" >/dev/null || { echo "no \\getenv $v"; cat "$0/psql-stdin.log"; exit 1; }
     done' "$TMP"
 
+# --- backup: the AppRole secret-ids travel with the unseal key, not the dumps ---
+mkdir -p "$TMP/dockerstub"
+printf '#!/bin/sh\ncase " $* " in *" run "*) echo synthetic-dump ;; esac\nexit 0\n' >"$TMP/dockerstub/docker"
+chmod 755 "$TMP/dockerstub/docker"
+mkdir -p "$TMP/keys"
+tm env PATH="$TMP/dockerstub:$PATH" ./scripts/runtime/backup.sh --out "$TMP/bko" --unseal-key-out "$TMP/keys/unseal.key" >"$TMP/backup.log" 2>&1 ||
+    { echo "backup.sh failed:"; cat "$TMP/backup.log"; }
+SECRET_IDS="openbao/server/api-secret-id openbao/server/injector-secret-id cell-host/injector-secret-id"
+t "threat: the state archive next to the vault dump holds the AppRole secret-ids and pgpass" sh -c '
+    list=$(tar -tzf "$0/bko/runtime-state.tar.gz") || exit 1
+    for f in $1 openbao/server/pgpass openbao/server/unseal.key; do
+        printf "%s\n" "$list" | grep -E "(^|/)$f\$" >/dev/null && { echo "$f is in runtime-state.tar.gz"; exit 1; }
+    done
+    printf "%s\n" "$list" | grep -E "(^|/)secrets.env\$" >/dev/null' "$TMP" "$SECRET_IDS"
+t "  ... they are written apart, next to the unseal key (0600)" sh -c '
+    c="$0/keys/unseal.key.credentials.tar.gz"; [ -s "$c" ] && [ "$(ls -n "$c" | cut -c1-10)" = "-rw-------" ] || { ls -l "$0/keys"; exit 1; }
+    list=$(tar -tzf "$c"); for f in $1; do printf "%s\n" "$list" | grep -E "(^|/)$f\$" >/dev/null || { echo "$f missing"; exit 1; }; done
+    ! printf "%s\n" "$list" | grep -E "pgpass|unseal" >/dev/null' "$TMP" "$SECRET_IDS"
+t "  ... restore puts them back from there (and writes the pgpass again)" sh -c '
+    KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_STATE="$0/rs-ok" PATH="$0/dockerstub:$PATH" ./scripts/runtime/restore.sh --from "$0/bko" --unseal-key "$0/keys/unseal.key" >/dev/null 2>&1 || exit 1
+    for f in $1; do cmp "runtime/state/$f" "$0/rs-ok/$f" || exit 1; done
+    cmp runtime/state/openbao/server/unseal.key "$0/rs-ok/openbao/server/unseal.key" &&
+    cmp runtime/state/openbao/server/pgpass "$0/rs-ok/openbao/server/pgpass"' "$TMP" "$SECRET_IDS"
+mv "$TMP/keys/unseal.key.credentials.tar.gz" "$TMP/credentials.keep" 2>/dev/null || true
+t "  ... and refuses to restore without them" fails_with "credentials" \
+    env KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_STATE="$TMP/rs-nocred" PATH="$TMP/dockerstub:$PATH" ./scripts/runtime/restore.sh --from "$TMP/bko" --unseal-key "$TMP/keys/unseal.key"
+mv "$TMP/credentials.keep" "$TMP/keys/unseal.key.credentials.tar.gz" 2>/dev/null || true
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -303,16 +303,21 @@ sudo scripts/runtime/backup.sh --out /backups/runtime --unseal-key-out /secure/o
 ```
 
 - `kodus_runtime.dump`, `kodus_openbao.dump` (every org secret, encrypted under the unseal key), `runtime-state.tar.gz`
-  (passwords, CAs and keys, AppRole ids, settings), `MANIFEST`.
+  (passwords, CAs and keys, AppRole role ids, settings), `MANIFEST`.
 - The **unseal key** is written apart and the script refuses to put it inside `--out`. Keep it where the dumps are not:
   without it the vault dump cannot be read; with both, anyone can.
+- The **AppRole secret-ids** (the API's and the injector's: they log in to OpenBao) are not in `runtime-state.tar.gz`
+  either: they go to `<unseal-key-out>.credentials.tar.gz`, next to the unseal key, and travel with it. OpenBao's
+  `pgpass` is not saved: `install.sh` writes it again from `secrets.env`.
 - The product database (and its `runtime_secrets` metadata) is the product's own backup. `--with-evidence` adds the
   evidence volume (30 days of screenshots and logs).
 - Cell hosts: `cell-host.sh backup --out cell.tgz` saves the identity, local PKI, config and the bake catalog
   (`/var/lib/kodus-cell/state/bakes`). Re-registering a cell instead makes a new cell.
 
 Restore after the product database: `sudo scripts/runtime/restore.sh --from /backups/runtime --unseal-key
-/secure/openbao-unseal.key`, then `scripts/runtime/install.sh`.
+/secure/openbao-unseal.key` (it reads `/secure/openbao-unseal.key.credentials.tar.gz` too; `--credentials <file>` when
+it was moved), then `sudo scripts/runtime/install.sh`. The restore refuses an archive entry that is not a regular file
+or a directory, and a credentials archive that holds anything but the secret-ids.
 
 ## Uninstall
 

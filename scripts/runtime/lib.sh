@@ -129,6 +129,12 @@ rt_write() {
 # rt_copy SRC DEST: rt_write DEST from SRC.
 rt_copy() { rt_write "$2" <"$1"; }
 
+# rt_write_pgpass HOST PORT PASSWORD: OpenBao's pgpass (its Postgres client,
+# pgx, reads the password from PGPASSFILE). Derived, never backed up.
+rt_write_pgpass() {
+    printf '%s:%s:kodus_openbao:openbao:%s\n' "$1" "$2" "$3" | rt_write "$RT_STATE/openbao/server/pgpass"
+}
+
 # rt_state_perms: the final modes and owners of runtime/state.
 rt_state_perms() {
     local f d

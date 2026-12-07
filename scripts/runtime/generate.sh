@@ -297,8 +297,7 @@ RUNTIME_READER_PG_PASSWORD=$READER_PW
 RUNTIME_SECRETS_READER_PG_PASSWORD=$SECRETS_READER_PW
 RUNTIME_OPENBAO_PG_PASSWORD=$OPENBAO_PG_PW
 EOF
-# OpenBao's Postgres client (pgx) reads the password from PGPASSFILE.
-printf '%s:%s:kodus_openbao:openbao:%s\n' "$PG_HOST" "$PG_PORT" "$OPENBAO_PG_PW" | rt_write "$OB/pgpass"
+rt_write_pgpass "$PG_HOST" "$PG_PORT" "$OPENBAO_PG_PW"
 
 # --- what a cell host needs -------------------------------------------------
 CH="$RT_STATE/cell-host"
