@@ -39,6 +39,14 @@
 #   --sandbox-provider runtime|unset  set SANDBOX_PROVIDER=runtime for the API
 #                                 and worker (the review's sandbox on a cell);
 #                                 unset leaves .env's choice (default)
+#   --pg-sslmode disable|require|verify-ca|verify-full
+#                                 TLS to Postgres for every Runtime client (OpenBao,
+#                                 hub, runtime-worker, the product's read roles,
+#                                 runtime-init). Default: verify-full, disable only
+#                                 for the bundled Postgres (USE_LOCAL_DB, host
+#                                 db_kodus_postgres or db_kodus_pgbouncer)
+#   --pg-ca-file <file>|none      the CA that signs Postgres's certificate (default:
+#                                 the system's CAs); kept in pki/pg-ca.pem
 #   --rotate-certs                re-issue every leaf certificate
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -50,6 +58,7 @@ ENV_FILE=$(rt_hook KODUS_ENV_FILE "$RT_ROOT/.env")
 ROTATE=0
 SET_HUB_HOST='' SET_OPENBAO_HOST='' SET_EVIDENCE_URL='' SET_GIT_API='' SET_INJECTOR_ORG=''
 SET_HUB_BIND='' SET_OPENBAO_BIND='' SET_EVIDENCE_BIND='' SET_SANDBOX='' SET_EVIDENCE_INSECURE=''
+SET_PG_SSLMODE='' SET_PG_CA=''
 while [ $# -gt 0 ]; do
     case "$1" in
         --hub-host) SET_HUB_HOST=${2:?}; shift 2 ;;
@@ -61,6 +70,8 @@ while [ $# -gt 0 ]; do
         --openbao-bind) SET_OPENBAO_BIND=${2:?}; shift 2 ;;
         --evidence-bind) SET_EVIDENCE_BIND=${2:?}; shift 2 ;;
         --evidence-insecure-http) SET_EVIDENCE_INSECURE=true; shift ;;
+        --pg-sslmode) SET_PG_SSLMODE=${2:?}; shift 2 ;;
+        --pg-ca-file) SET_PG_CA=${2:?}; shift 2 ;;
         --sandbox-provider) SET_SANDBOX=${2:?}; shift 2 ;;
         --rotate-certs) ROTATE=1; shift ;;
         -h | --help) usage; exit 0 ;;
@@ -125,6 +136,37 @@ else
     esac
 fi
 case "$GIT_API" in https://*) ;; *) rt_die "--git-api must be an https URL" ;; esac
+# TLS to Postgres: verify-full unless it is the bundled one, on the Compose
+# network. Only an explicit --pg-sslmode is kept across runs, so moving to an
+# external Postgres turns verification on.
+PG_SSLMODE_OPTION=$(keep RUNTIME_PG_SSLMODE_OPTION "$SET_PG_SSLMODE" '')
+pg_host_env=$(rt_env_get "$ENV_FILE" API_PG_DB_HOST)
+PG_BUNDLED=0
+if [ "$(rt_env_get "$ENV_FILE" USE_LOCAL_DB)" != false ]; then
+    case "$pg_host_env" in db_kodus_postgres | db_kodus_pgbouncer) PG_BUNDLED=1 ;; esac
+fi
+PG_SSLMODE=verify-full
+[ "$PG_BUNDLED" = 0 ] || PG_SSLMODE=disable
+[ -z "$PG_SSLMODE_OPTION" ] || PG_SSLMODE=$PG_SSLMODE_OPTION
+case "$PG_SSLMODE" in disable | require | verify-ca | verify-full) ;; *) rt_die "--pg-sslmode must be disable, require, verify-ca or verify-full" ;; esac
+if [ "$PG_BUNDLED" = 0 ] && [ "$PG_SSLMODE" != verify-full ]; then
+    rt_warn "Postgres at $pg_host_env with sslmode=$PG_SSLMODE: the Runtime's clients do not verify who they send passwords to (--pg-sslmode verify-full)"
+fi
+PG_CA="$RT_STATE/pki/pg-ca.pem"
+if [ "$SET_PG_CA" = none ]; then
+    rt_write "$PG_CA" </dev/null
+elif [ -n "$SET_PG_CA" ]; then
+    openssl x509 -noout -in "$SET_PG_CA" 2>/dev/null || rt_die "--pg-ca-file $SET_PG_CA is not a PEM certificate"
+    rt_copy "$SET_PG_CA" "$PG_CA"
+fi
+# Mounted in every client either way (an empty file: the system's CAs).
+[ -e "$PG_CA" ] || rt_write "$PG_CA" </dev/null
+PG_QUERY="sslmode=$PG_SSLMODE"
+OPENBAO_PGSSLROOTCERT=''
+if [ -s "$PG_CA" ] && [ "$PG_SSLMODE" != disable ]; then
+    PG_QUERY="$PG_QUERY&sslrootcert=/runtime/pki/pg-ca.pem"
+    OPENBAO_PGSSLROOTCERT=/openbao/pg-ca.pem
+fi
 rt_write "$SETTINGS" <<EOF
 RUNTIME_HUB_HOST=$HUB_HOST
 RUNTIME_OPENBAO_HOST=$OPENBAO_HOST
@@ -135,6 +177,9 @@ RUNTIME_HUB_BIND=$HUB_BIND
 RUNTIME_OPENBAO_BIND=$OPENBAO_BIND
 RUNTIME_EVIDENCE_BIND=$EVIDENCE_BIND
 RUNTIME_EVIDENCE_INSECURE_HTTP=$EVIDENCE_INSECURE
+RUNTIME_PG_SSLMODE_OPTION=$PG_SSLMODE_OPTION
+RUNTIME_PG_SSLMODE=$PG_SSLMODE
+RUNTIME_OPENBAO_PGSSLROOTCERT=$OPENBAO_PGSSLROOTCERT
 RUNTIME_SANDBOX_PROVIDER=$SANDBOX
 EOF
 
@@ -247,13 +292,13 @@ MQ_PORT=${MQ_PORT:-5672}
 [ -n "$MQ_HOST" ] || rt_die "API_RABBITMQ_URI has no host"
 
 PG="$PG_HOST:$PG_PORT"
-RT_DB_URL="postgres://kodus_runtime:$PG_PW@$PG/kodus_runtime"
+RT_DB_URL="postgres://kodus_runtime:$PG_PW@$PG/kodus_runtime?$PG_QUERY"
 RT_MQ_URL="$MQ_SCHEME://kodus_runtime:$MQ_PW@$MQ_HOST:$MQ_PORT/$MQ_VHOST?heartbeat=60"
 
 rt_write "$RT_STATE/hub.env" <<EOF
 RUNTIME_DATABASE_URL=$RT_DB_URL
 RUNTIME_RABBITMQ_URL=$RT_MQ_URL
-RUNTIME_PRODUCT_SECRETS_READ_URL=postgres://kodus_runtime_secrets_reader:$SECRETS_READER_PW@$PG/$PRODUCT_DB
+RUNTIME_PRODUCT_SECRETS_READ_URL=postgres://kodus_runtime_secrets_reader:$SECRETS_READER_PW@$PG/$PRODUCT_DB?$PG_QUERY
 EOF
 rt_write "$RT_STATE/runtime-worker.env" <<EOF
 RUNTIME_DATABASE_URL=$RT_DB_URL
@@ -266,7 +311,7 @@ SANDBOX_PROVIDER_LINE='# SANDBOX_PROVIDER: as in .env (generate.sh --sandbox-pro
 [ "$SANDBOX" = runtime ] && SANDBOX_PROVIDER_LINE="SANDBOX_PROVIDER=runtime"
 rt_write "$RT_STATE/product-api.env" <<EOF
 RUNTIME_ENABLED=true
-RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$READER_PW@$PG/kodus_runtime
+RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$READER_PW@$PG/kodus_runtime?$PG_QUERY
 RUNTIME_STREAM_STORE=postgres
 RUNTIME_RUN_TOKEN_SECRET=$RUN_TOKEN_SECRET
 RUNTIME_SECRET_SEAL_KEY=$SEAL_KEY
@@ -285,7 +330,7 @@ $SANDBOX_PROVIDER_LINE
 EOF
 rt_write "$RT_STATE/product-worker.env" <<EOF
 RUNTIME_ENABLED=true
-RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$READER_PW@$PG/kodus_runtime
+RUNTIME_DATABASE_READ_URL=postgres://kodus_runtime_reader:$READER_PW@$PG/kodus_runtime?$PG_QUERY
 RUNTIME_RUN_TOKEN_SECRET=$RUN_TOKEN_SECRET
 RUNTIME_SECRET_SEAL_KEY=$SEAL_KEY
 RUNTIME_SANDBOX_URL=http://runtime-worker:3430

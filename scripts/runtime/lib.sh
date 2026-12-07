@@ -53,7 +53,7 @@ RT_GVISOR=$(rt_hook KODUS_RUNTIME_GVISOR_PINS "$RT_DATA/gvisor.tsv")
 # nothing of it. In test mode, for a caller that is not root, that caller
 # stands in for root (same modes, no chgrp).
 RT_FILES_GID=60420
-RT_SHARED_FILES="pki/ca.pem pki/ca.key pki/hub.pem pki/hub.key pki/worker-ca.pem pki/worker.pem pki/worker.key openbao/ca.pem"
+RT_SHARED_FILES="pki/ca.pem pki/ca.key pki/hub.pem pki/hub.key pki/worker-ca.pem pki/worker.pem pki/worker.key pki/pg-ca.pem openbao/ca.pem"
 RT_SHARED_DIRS="openbao/server openbao/policies"
 
 # rt_state_owner: the uid runtime/state belongs to.

@@ -99,7 +99,7 @@ ST=runtime/state
 t "threat: the login user (uid 1000) is handed runtime/state (chown 1000)" sh -c '
     ! grep -nE "chown (-R )?1000" scripts/runtime/generate.sh scripts/runtime/restore.sh scripts/runtime/install.sh'
 expected_shared() { # the files a container mounts, and every file of the dirs OpenBao mounts
-    printf '%s\n' pki/ca.pem pki/ca.key pki/hub.pem pki/hub.key pki/worker-ca.pem pki/worker.pem pki/worker.key openbao/ca.pem
+    printf '%s\n' pki/ca.pem pki/ca.key pki/hub.pem pki/hub.key pki/worker-ca.pem pki/worker.pem pki/worker.key openbao/ca.pem pki/pg-ca.pem
     (cd "$ST" && find openbao/server openbao/policies -type f)
 }
 t "threat: uid 1000 or any other user reads the unseal key, CA keys or secrets (mode)" sh -c '
@@ -249,6 +249,39 @@ mv "$TMP/keys/unseal.key.credentials.tar.gz" "$TMP/credentials.keep" 2>/dev/null
 t "  ... and refuses to restore without them" fails_with "credentials" \
     env KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_STATE="$TMP/rs-nocred" PATH="$TMP/dockerstub:$PATH" ./scripts/runtime/restore.sh --from "$TMP/bko" --unseal-key "$TMP/keys/unseal.key"
 mv "$TMP/credentials.keep" "$TMP/keys/unseal.key.credentials.tar.gz" 2>/dev/null || true
+
+# --- Postgres TLS: verify-full to an external Postgres, off only for the bundled one
+regen >/dev/null 2>&1
+./scripts/runtime/compose.sh config --format json >"$TMP/config.json" 2>/dev/null
+t "  bundled Postgres: sslmode=disable, said explicitly" sh -c '
+    grep -qx RUNTIME_PG_SSLMODE=disable runtime/state/settings.env &&
+    grep -q "^RUNTIME_DATABASE_URL=postgres://.*@db_kodus_postgres:5432/kodus_runtime?sslmode=disable$" runtime/state/hub.env &&
+    jq -e ".services[\"runtime-openbao\"].environment.PGSSLMODE == \"disable\"" "$1/config.json" >/dev/null' _ "$TMP"
+cp .env "$TMP/env.keep"
+sed -i.bak -e 's/^USE_LOCAL_DB=.*/USE_LOCAL_DB=false/' -e 's/^API_PG_DB_HOST=.*/API_PG_DB_HOST=pg.example.internal/' .env && rm -f .env.bak
+regen >"$TMP/regen.log" 2>&1 || cat "$TMP/regen.log"
+./scripts/runtime/compose.sh config --format json >"$TMP/config.json" 2>/dev/null
+t "threat: OpenBao talks to an external Postgres without TLS (PGSSLMODE=disable)" sh -c '
+    grep -qx RUNTIME_PG_SSLMODE=verify-full runtime/state/settings.env &&
+    jq -e ".services[\"runtime-openbao\"].environment.PGSSLMODE == \"verify-full\"" "$1/config.json" >/dev/null' _ "$TMP"
+t "threat: the Runtime's database URLs to an external Postgres carry no sslmode" sh -c '
+    for f in hub.env runtime-worker.env product-api.env product-worker.env; do
+        urls=$(grep -E "^RUNTIME_[A-Z_]*URL=postgres://" "runtime/state/$f") || continue
+        printf "%s\n" "$urls" | grep -v "sslmode=verify-full" | grep . && { echo "in $f"; exit 1; }
+    done
+    grep -q "^RUNTIME_PRODUCT_SECRETS_READ_URL=.*sslmode=verify-full" runtime/state/hub.env'
+t "threat: runtime-init sends the Postgres admin password without verifying the server" sh -c '
+    jq -e ".services[\"runtime-init\"].environment.RUNTIME_INIT_PGSSLMODE == \"verify-full\"" "$1/config.json" >/dev/null &&
+    grep -F "PGSSLROOTCERT" scripts/runtime/db-init.sh >/dev/null' _ "$TMP"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$TMP/pgca.key" -out "$TMP/pgca.pem" -subj /CN=pg-ca -days 2 >/dev/null 2>&1
+install_check --hub-host runtime.example.internal --evidence-url https://runtime-evidence.example.internal --pg-ca-file "$TMP/pgca.pem" >"$TMP/regen.log" 2>&1 || cat "$TMP/regen.log"
+./scripts/runtime/compose.sh config --format json >"$TMP/config.json" 2>/dev/null
+t "  ... --pg-ca-file: the CA every client verifies the server with" sh -c '
+    cmp "$1/pgca.pem" runtime/state/pki/pg-ca.pem &&
+    grep -q "^RUNTIME_DATABASE_URL=.*sslmode=verify-full&sslrootcert=/runtime/pki/pg-ca.pem$" runtime/state/hub.env &&
+    jq -e ".services[\"runtime-openbao\"].environment.PGSSLROOTCERT == \"/openbao/pg-ca.pem\"" "$1/config.json" >/dev/null &&
+    jq -e "[.services[\"runtime-hub\",\"runtime-worker\",\"api\",\"worker\",\"runtime-openbao\",\"runtime-init\"].volumes[] | select(.source | endswith(\"/pki/pg-ca.pem\"))] | length == 6" "$1/config.json" >/dev/null' _ "$TMP"
+cp "$TMP/env.keep" .env
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

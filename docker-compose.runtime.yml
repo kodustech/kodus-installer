@@ -37,10 +37,16 @@ services:
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/ca.pem:/runtime/openbao/ca.pem:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/server/api-role-id:/runtime/openbao/api-role-id:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/server/api-secret-id:/runtime/openbao/api-secret-id:ro
+      # Postgres's CA (generate.sh --pg-ca-file; empty: the system's CAs).
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/pg-ca.pem:/runtime/pki/pg-ca.pem:ro
 
   worker:
     env_file:
       - path: ${KODUS_RUNTIME_STATE:-./runtime/state}/product-worker.env
+    group_add:
+      - "60420"
+    volumes:
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/pg-ca.pem:/runtime/pki/pg-ca.pem:ro
 
   runtime-init:
     # psql only; the bundled Postgres's image, by digest (runtime/images.lock
@@ -59,13 +65,17 @@ services:
       - API_PG_DB_USERNAME=${API_PG_DB_USERNAME:-}
       - API_PG_DB_PASSWORD=${API_PG_DB_PASSWORD:-}
       - API_PG_DB_DATABASE=${API_PG_DB_DATABASE:-}
-      - RUNTIME_INIT_PGSSLMODE=${RUNTIME_INIT_PGSSLMODE:-prefer}
+      # TLS to Postgres as generate.sh set it (--pg-sslmode; verify-full but
+      # for the bundled Postgres); db-init.sh verifies with pki/pg-ca.pem or
+      # the system's CAs.
+      - RUNTIME_INIT_PGSSLMODE=${RUNTIME_INIT_PGSSLMODE:-${RUNTIME_PG_SSLMODE:-verify-full}}
       # roles | grants (scripts/runtime/db-init.sh)
       - RUNTIME_INIT_MODE=${RUNTIME_INIT_MODE:-roles}
     entrypoint: ["bash", "/runtime/db-init.sh"]
     volumes:
       - ./scripts/runtime/db-init.sh:/runtime/db-init.sh:ro
       - ./runtime/sql:/runtime/sql:ro
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/pg-ca.pem:/runtime/pki/pg-ca.pem:ro
       # Owned by uid 1000 here, the runtime-worker's user.
       - runtime-evidence:/data/runtime-evidence
     networks:
@@ -91,12 +101,15 @@ services:
       PGPORT: ${API_PG_DB_PORT:-5432}
       PGDATABASE: kodus_openbao
       PGUSER: openbao
-      PGSSLMODE: ${RUNTIME_OPENBAO_PGSSLMODE:-disable}
+      # verify-full unless it is the bundled Postgres (generate.sh --pg-sslmode).
+      PGSSLMODE: ${RUNTIME_PG_SSLMODE:?run scripts/runtime/install.sh, which sets the Postgres TLS mode}
+      PGSSLROOTCERT: ${RUNTIME_OPENBAO_PGSSLROOTCERT:-}
       PGPASSFILE: /openbao/secrets/pgpass
     volumes:
       - ./runtime/openbao/config:/openbao/config:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/policies:/openbao/policies:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/server:/openbao/secrets:ro
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/pg-ca.pem:/openbao/pg-ca.pem:ro
     ports:
       # Cell hosts reach it here (the injector's -openbao-addr). 127.0.0.1 by
       # default: set RUNTIME_OPENBAO_BIND to the address cell hosts use.
@@ -146,6 +159,7 @@ services:
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/hub.pem:/runtime/pki/hub.pem:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/hub.key:/runtime/pki/hub.key:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/worker-ca.pem:/runtime/pki/worker-ca.pem:ro
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/pg-ca.pem:/runtime/pki/pg-ca.pem:ro
     ports:
       # Cells dial wss://<RUNTIME_HUB_HOST>:3410/cells and register on
       # https://<RUNTIME_HUB_HOST>:3410/cells/register (mTLS after enrollment).
@@ -202,6 +216,7 @@ services:
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/ca.pem:/runtime/pki/ca.pem:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/worker.pem:/runtime/pki/worker.pem:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/worker.key:/runtime/pki/worker.key:ro
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/pg-ca.pem:/runtime/pki/pg-ca.pem:ro
       - runtime-evidence:/data/runtime-evidence
       # scripts/runtime/smoke.sh runs it here, with the worker's sealing key.
       - ./scripts/runtime/smoke-sandbox.js:/runtime/smoke-sandbox.js:ro

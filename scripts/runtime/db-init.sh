@@ -28,7 +28,16 @@ set -euo pipefail
 : "${API_PG_DB_PASSWORD:?API_PG_DB_PASSWORD is not set in .env}"
 : "${API_PG_DB_DATABASE:?API_PG_DB_DATABASE is not set in .env}"
 export PGHOST="$API_PG_DB_HOST" PGPORT="${API_PG_DB_PORT:-5432}" PGUSER="$API_PG_DB_USERNAME" PGPASSWORD="$API_PG_DB_PASSWORD"
-export PGSSLMODE="${RUNTIME_INIT_PGSSLMODE:-prefer}"
+export PGSSLMODE="${RUNTIME_INIT_PGSSLMODE:-verify-full}"
+# The server's CA: generate.sh --pg-ca-file, else the system's (libpq 16
+# `system`, verify-full only).
+if [ -z "${PGSSLROOTCERT:-}" ]; then
+    if [ -s /runtime/pki/pg-ca.pem ]; then
+        export PGSSLROOTCERT=/runtime/pki/pg-ca.pem
+    elif [ "$PGSSLMODE" = verify-full ]; then
+        export PGSSLROOTCERT=system
+    fi
+fi
 SQL=/runtime/sql
 
 psql_q() { psql -v ON_ERROR_STOP=1 -q -X "$@"; }

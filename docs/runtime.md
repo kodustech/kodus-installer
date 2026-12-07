@@ -177,6 +177,12 @@ run `install.sh` again. With the Runtime installed, `scripts/install.sh` (the pr
   loopback (`--evidence-bind`, default `0.0.0.0` with this flag); uploads and links then cross the network
   unencrypted, and `generate.sh` says so on every run. Without the flag it refuses an `http://` URL and a
   non-loopback `--evidence-bind`, including one an earlier install stored.
+- `--pg-sslmode`, `--pg-ca-file`: TLS to Postgres for every Runtime client (OpenBao, the hub, the runtime-worker, the
+  product's read roles, `runtime-init`). With an external Postgres (`USE_LOCAL_DB=false`, or a host other than
+  `db_kodus_postgres`/`db_kodus_pgbouncer`) the default is `verify-full` against the system's CAs; `--pg-ca-file
+  <file>` names the CA that signs the server's certificate instead (kept in `runtime/state/pki/pg-ca.pem`, `none`
+  drops it). The bundled Postgres, on the Compose network, stays `disable`. Another mode only with
+  `--pg-sslmode require|verify-ca|disable`, with a warning.
 - `--git-api`: the Git API cells download tarballs from (default `https://api.github.com`; GitHub Enterprise:
   `https://<host>/api/v3`). It must be the same on every cell.
 - `--injector-org <organizationId>`: narrows the injector's OpenBao policy to one organization. Only before OpenBao's
