@@ -32,6 +32,8 @@ fi
 
 # --- inside the container ---------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive
+# The test hooks below (KODUS_CELL_*, KODUS_RUNTIME_*) hold only in test mode.
+export KODUS_RUNTIME_TEST_MODE=1
 apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends curl ca-certificates openssl bzip2 systemd jq >/dev/null 2>&1
 mkdir -p /tmp/cp && (cd /installer && tar -cf - --exclude ./runtime/state .) | tar -C /tmp/cp -xf -

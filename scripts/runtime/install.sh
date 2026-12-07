@@ -24,7 +24,7 @@
 # license key of this install (KODUS_LICENSE_KEY of .env, or a key stored in
 # the app) is on a Teams or Enterprise plan and has not expired (docs/runtime.md, License).
 #
-# Test hook (never on a real install): KODUS_RUNTIME_TEST_NO_PRODUCT=1 leaves
+# Test hook (KODUS_RUNTIME_TEST_MODE=1 only): KODUS_RUNTIME_TEST_NO_PRODUCT=1 leaves
 # the product's api and worker out (and so their read grants), for
 # scripts/runtime/test-local-install.sh, which has no product images.
 set -euo pipefail
@@ -160,7 +160,7 @@ rt_info "OpenBao..."
 rt_compose up -d --wait runtime-openbao
 rt_info "Runtime hub (applies the Runtime migrations)..."
 rt_compose up -d --wait runtime-hub
-if [ "${KODUS_RUNTIME_TEST_NO_PRODUCT:-0}" = 1 ]; then
+if [ "$(rt_hook KODUS_RUNTIME_TEST_NO_PRODUCT 0)" = 1 ]; then
     rt_warn "test only (KODUS_RUNTIME_TEST_NO_PRODUCT): the product's api and worker are not started, nor their read grants"
 else
     rt_info "API and worker with the Runtime env (the API applies the product migrations)..."

@@ -5,13 +5,6 @@
 
 RT_SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RT_ROOT="$(cd "$RT_SCRIPTS_DIR/../.." && pwd)"
-# shellcheck disable=SC2034 # read by the scripts that source this file
-RT_DATA="$RT_ROOT/runtime"
-RT_STATE="${KODUS_RUNTIME_STATE:-$RT_ROOT/runtime/state}"
-RT_COMPAT="${KODUS_RUNTIME_COMPAT_FILE:-$RT_DATA/compatibility.tsv}"
-RT_LOCK="${KODUS_RUNTIME_IMAGES_LOCK:-$RT_DATA/images.lock}"
-# shellcheck disable=SC2034
-RT_GVISOR="${KODUS_RUNTIME_GVISOR_PINS:-$RT_DATA/gvisor.tsv}"
 
 if [ -t 1 ]; then
     RT_RED=$'\033[0;31m' RT_GREEN=$'\033[0;32m' RT_YELLOW=$'\033[1;33m' RT_NC=$'\033[0m'
@@ -26,6 +19,30 @@ rt_die() {
     printf '%sError: %s%s\n' "$RT_RED" "$*" "$RT_NC" >&2
     exit 1
 }
+
+# Test hooks (a prefix for every path, stub binaries, another state directory,
+# pins or images) are honoured only with KODUS_RUNTIME_TEST_MODE=1: these
+# scripts run as root, and a stray export or a `sudo -E` must not move what a
+# real install reads, writes or runs.
+rt_test_mode() { [ "${KODUS_RUNTIME_TEST_MODE:-0}" = 1 ]; }
+# rt_hook NAME DEFAULT: the value of the test hook NAME in test mode, DEFAULT
+# otherwise (with a warning when NAME is set).
+rt_hook() {
+    local v=${!1:-}
+    if [ -n "$v" ] && ! rt_test_mode; then
+        rt_warn "$1 is a test hook, ignored without KODUS_RUNTIME_TEST_MODE=1"
+        v=''
+    fi
+    printf '%s' "${v:-$2}"
+}
+
+# shellcheck disable=SC2034 # read by the scripts that source this file
+RT_DATA="$RT_ROOT/runtime"
+RT_STATE=$(rt_hook KODUS_RUNTIME_STATE "$RT_ROOT/runtime/state")
+RT_COMPAT=$(rt_hook KODUS_RUNTIME_COMPAT_FILE "$RT_DATA/compatibility.tsv")
+RT_LOCK=$(rt_hook KODUS_RUNTIME_IMAGES_LOCK "$RT_DATA/images.lock")
+# shellcheck disable=SC2034
+RT_GVISOR=$(rt_hook KODUS_RUNTIME_GVISOR_PINS "$RT_DATA/gvisor.tsv")
 
 # rt_rows FILE: the data lines of a tab-separated table (no comments, no blanks).
 rt_rows() {
@@ -74,7 +91,8 @@ rt_lock_field() {
 }
 
 # rt_image RELEASE COMPONENT [optional]: the image reference to run.
-#   1. KODUS_RUNTIME_<COMPONENT>_IMAGE when set (a local build or a mirror);
+#   1. KODUS_RUNTIME_<COMPONENT>_IMAGE when set, in test mode only (a local
+#      build: docs/runtime.md, "Pointing at local builds meanwhile");
 #   2. the lock's reference when it is published, with its registry host
 #      replaced by KODUS_RUNTIME_REGISTRY when that is set (offline bundle);
 #   3. otherwise an error that names the component, or nothing for an
@@ -82,8 +100,9 @@ rt_lock_field() {
 rt_image() {
     local release=$1 component=$2 optional=${3:-} var ref status
     var=$(rt_override_var "$component")
-    if [ -n "${!var:-}" ]; then
-        printf '%s\n' "${!var}"
+    ref=$(rt_hook "$var" '')
+    if [ -n "$ref" ]; then
+        printf '%s\n' "$ref"
         return 0
     fi
     ref=$(rt_lock_field "$release" "$component" 3)
@@ -142,20 +161,28 @@ rt_require_cmds() {
 
 # rt_compose ARGS...: docker compose over the product stack plus the Runtime,
 # with the generated non-secret settings (images, binds, public URLs).
-# KODUS_RUNTIME_COMPOSE_EXTRA adds one more compose file (the tests use it to
-# isolate networks and names). docker-compose.override.yml, which Compose loads
+# KODUS_RUNTIME_COMPOSE_EXTRA (test mode only) adds one more compose file (the
+# tests use it to isolate networks and names). Outside test mode the
+# KODUS_RUNTIME_*_IMAGE variables of the caller's environment are dropped:
+# Compose would let them win over the images compose.env pinned. docker-compose.override.yml, which Compose loads
 # only when no -f is given, is added last when present, as scripts/install.sh
 # does: an operator's image pins for the API and the worker (for example a
 # build of the product that carries the Runtime) hold here too.
 rt_compose() {
-    local override=()
+    local override=() extra drop=() v
     [ ! -f "$RT_ROOT/docker-compose.override.yml" ] || override=(-f "$RT_ROOT/docker-compose.override.yml")
     [ -f "$RT_STATE/compose.env" ] || rt_die "$RT_STATE/compose.env is missing: run scripts/runtime/install.sh first"
-    KODUS_RUNTIME_STATE="$RT_STATE" docker compose \
+    extra=$(rt_hook KODUS_RUNTIME_COMPOSE_EXTRA '')
+    if ! rt_test_mode; then
+        for v in $(compgen -e); do
+            case "$v" in KODUS_RUNTIME_*_IMAGE) drop+=(-u "$v") ;; esac
+        done
+    fi
+    env ${drop[@]+"${drop[@]}"} KODUS_RUNTIME_STATE="$RT_STATE" docker compose \
         --project-directory "$RT_ROOT" \
         --env-file "$RT_ROOT/.env" --env-file "$RT_STATE/compose.env" \
         -f "$RT_ROOT/docker-compose.yml" -f "$RT_ROOT/docker-compose.runtime.yml" \
-        ${KODUS_RUNTIME_COMPOSE_EXTRA:+-f "$KODUS_RUNTIME_COMPOSE_EXTRA"} \
+        ${extra:+-f "$extra"} \
         ${override[@]+"${override[@]}"} \
         --profile runtime "$@"
 }

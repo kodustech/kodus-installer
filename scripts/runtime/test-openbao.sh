@@ -15,6 +15,8 @@
 #     destroyed, restore.sh brings the vault back and the secret reads again.
 # Usage: scripts/runtime/test-openbao.sh   (needs Docker; pulls pgvector and OpenBao)
 set -euo pipefail
+# The installer honours its test hooks (KODUS_RUNTIME_*) only in test mode.
+export KODUS_RUNTIME_TEST_MODE=1
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP=$(mktemp -d)
 P=krtest$$

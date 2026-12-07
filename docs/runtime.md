@@ -80,7 +80,9 @@ holder and the egress/injector containers) and BusyBox 1.36.
 ### Pointing at local builds meanwhile
 
 Build from a `kodus-ai` checkout that has `apps/runtime` (branch `kody-runtime/pr` today, kodus-ai PR 2641), then name each image with
-`KODUS_RUNTIME_<COMPONENT>_IMAGE` and use the release `unreleased`:
+`KODUS_RUNTIME_<COMPONENT>_IMAGE` and use the release `unreleased`. These variables, like every other test hook of the
+scripts, are honoured only with `KODUS_RUNTIME_TEST_MODE=1` (ignored with a warning otherwise), and `sudo` drops
+the caller's environment: pass them on the command line, never with `sudo -E`:
 
 ```bash
 # in kodus-ai
@@ -91,13 +93,13 @@ docker buildx bake runtime-builder --set runtime-builder.platform=linux/amd64 \
   --set runtime-builder.tags=<your registry>/kodus-runtime-builder:local --push   # its reproducible output cannot be --load-ed
 
 # in kodus-installer, control plane
-export KODUS_RUNTIME_HUB_IMAGE=kodus-runtime-hub:local KODUS_RUNTIME_WORKER_IMAGE=kodus-runtime-worker:local
-sudo -E scripts/runtime/install.sh --release unreleased --hub-host <host>
+sudo env KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_HUB_IMAGE=kodus-runtime-hub:local KODUS_RUNTIME_WORKER_IMAGE=kodus-runtime-worker:local \
+    scripts/runtime/install.sh --release unreleased --hub-host <host>
 
 # on the cell host (the images must be in that host's Docker)
-export KODUS_RUNTIME_CELL_IMAGE=kodus-runtime-cell:local KODUS_RUNTIME_SANDBOX_IMAGE=kodus-runtime-sandbox:local \
-       KODUS_RUNTIME_BUILDER_IMAGE=<your registry>/kodus-runtime-builder@sha256:<digest>
-sudo -E scripts/runtime/cell-host.sh install --bundle ./cell-host --release unreleased --token-file token
+sudo env KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_CELL_IMAGE=kodus-runtime-cell:local KODUS_RUNTIME_SANDBOX_IMAGE=kodus-runtime-sandbox:local \
+    KODUS_RUNTIME_BUILDER_IMAGE=<your registry>/kodus-runtime-builder@sha256:<digest> \
+    scripts/runtime/cell-host.sh install --bundle ./cell-host --release unreleased --token-file token
 ```
 
 The product images must also carry the Runtime (its API routes and migrations): until a product release does, build
@@ -197,7 +199,7 @@ credential (no CA key). Clone this repository there too, then:
 ```bash
 sudo scripts/runtime/cell-host.sh check --bundle ./cell-host     # optional: what is missing
 read -rs KODUS_CELL_REGISTRATION_TOKEN && export KODUS_CELL_REGISTRATION_TOKEN   # paste the token, Enter
-sudo -E scripts/runtime/cell-host.sh install --bundle ./cell-host           # or --token-file token
+sudo --preserve-env=KODUS_CELL_REGISTRATION_TOKEN scripts/runtime/cell-host.sh install --bundle ./cell-host   # or --token-file token
 ```
 
 No flag needs a value written by hand. The cell

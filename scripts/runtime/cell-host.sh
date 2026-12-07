@@ -46,8 +46,8 @@
 #   --dry-run           print what would change the host (Docker, systemd,
 #                       runsc install, cell register) instead of doing it
 #
-# Test hooks (never needed on a real host): KODUS_CELL_ROOT (a prefix for
-# every path written), KODUS_CELL_DOCKER, KODUS_CELL_SYSTEMCTL,
+# Test hooks (honoured only with KODUS_RUNTIME_TEST_MODE=1): KODUS_CELL_ROOT
+# (a prefix for every path written), KODUS_CELL_DOCKER, KODUS_CELL_SYSTEMCTL,
 # KODUS_CELL_CGROUP_ROOT, KODUS_CELL_SYSTEMD_RUN.
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -55,11 +55,11 @@ set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
-PREFIX="${KODUS_CELL_ROOT:-}"
-DOCKER="${KODUS_CELL_DOCKER:-docker}"
-SYSTEMCTL="${KODUS_CELL_SYSTEMCTL:-systemctl}"
-CGROUP_FS="${KODUS_CELL_CGROUP_ROOT:-/sys/fs/cgroup}"
-SYSTEMD_RUN="${KODUS_CELL_SYSTEMD_RUN:-/run/systemd/system}"
+PREFIX=$(rt_hook KODUS_CELL_ROOT '')
+DOCKER=$(rt_hook KODUS_CELL_DOCKER docker)
+SYSTEMCTL=$(rt_hook KODUS_CELL_SYSTEMCTL systemctl)
+CGROUP_FS=$(rt_hook KODUS_CELL_CGROUP_ROOT /sys/fs/cgroup)
+SYSTEMD_RUN=$(rt_hook KODUS_CELL_SYSTEMD_RUN /run/systemd/system)
 
 # Real paths (what the units and the config name) and where they are written.
 ETC_R=/etc/kodus/cell

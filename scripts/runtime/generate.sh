@@ -37,7 +37,7 @@ set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
-ENV_FILE="${KODUS_ENV_FILE:-$RT_ROOT/.env}"
+ENV_FILE=$(rt_hook KODUS_ENV_FILE "$RT_ROOT/.env")
 ROTATE=0
 SET_HUB_HOST='' SET_OPENBAO_HOST='' SET_EVIDENCE_URL='' SET_GIT_API='' SET_INJECTOR_ORG=''
 SET_HUB_BIND='' SET_OPENBAO_BIND='' SET_EVIDENCE_BIND='' SET_SANDBOX=''
@@ -63,7 +63,7 @@ rt_require_cmds openssl awk sed grep
 
 if [ "$(id -u)" = 0 ]; then
     OWNER=root
-elif [ "$(id -u)" = 1000 ] || [ "${KODUS_RUNTIME_SKIP_CHOWN:-}" = 1 ]; then
+elif [ "$(id -u)" = 1000 ] || [ "$(rt_hook KODUS_RUNTIME_SKIP_CHOWN 0)" = 1 ]; then
     OWNER=self
 else
     rt_die "run as root (sudo) or as uid 1000: the Runtime and product containers read these files as uid 1000"
