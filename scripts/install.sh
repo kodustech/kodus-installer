@@ -439,7 +439,11 @@ if [ "$use_local_db" = "true" ]; then
         *,pgbouncer,* | *,\*,*) services+=(db_kodus_pgbouncer) ;;
     esac
 fi
-$DOCKER_COMPOSE up -d --force-recreate "${services[@]}"
+$DOCKER_COMPOSE up -d --force-recreate "${services[@]}" || {
+    status=$?
+    echo -e "${RED}Error: Docker Compose failed to start containers (exit $status).${NC}" >&2
+    exit "$status"
+}
 
 if [ "$use_local_rabbitmq" = "true" ]; then
     # Wait for RabbitMQ to be healthy

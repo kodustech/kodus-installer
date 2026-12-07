@@ -23,7 +23,11 @@ if [ "$1" = compose ]; then
     shift
     case "$1" in
         version) echo "Docker Compose version v2.40.0" ;;
-        up) shift; echo "$*" >> "$STUB_UP_LOG" ;;
+        up)
+            shift
+            echo "$*" >> "$STUB_UP_LOG"
+            exit "${STUB_UP_STATUS:-0}"
+            ;;
         ps) echo "stub-container-id" ;;
         logs) echo "Ready in 1s" ;;
         exec) exit 0 ;;
@@ -81,5 +85,18 @@ case_ 'a profile that only contains the name: the pooler is not started' \
     $'COMPOSE_PROFILES=nopgbouncer' db_kodus_pgbouncer no
 case_ 'no profile: the pooler is not started' '' db_kodus_pgbouncer no
 case_ 'no profile: the bundled Postgres is started' '' db_kodus_postgres yes
+
+# Readiness checks still simulate a healthy stack left by an earlier install.
+cp "$WORK/base.env" "$WORK/install/.env"
+code=0
+(cd "$WORK/install" && PATH="$WORK/bin:$PATH" STUB_UP_LOG="$WORK/up.log" \
+    STUB_UP_STATUS=42 ./scripts/install.sh >"$WORK/out" 2>&1) || code=$?
+if [ "$code" != 42 ] || grep -Fq 'Installation completed!' "$WORK/out"; then
+    failed=1
+    echo "FAIL compose up failure (exit $code, want 42 and no success message)"
+    tail -20 "$WORK/out"
+else
+    echo "ok   compose up failure aborts installation"
+fi
 
 exit "$failed"
