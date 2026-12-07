@@ -303,7 +303,9 @@ sudo scripts/runtime/cell-host.sh upgrade --release <cell release>
 ```
 
 The cell release's images are pinned by digest in `runtime/images.lock`; `--cell-image` or `--cell-bin-dir` point at a
-local build instead.
+local build instead. `upgrade` stages the new release beside the running one (binaries, observer image,
+`cell.yaml`, `cell.env`, units, under `/opt/kodus-cell/releases/<release>`); a failure there leaves the running cell as
+it was. Only then does `current` move and the cell restart.
 
 The hub always goes first: a newer cell's hello carries fields an older hub refuses. `cell-host.sh rollback` puts the
 previous cell release back by hand (with the images and the units it ran with; a release installed before the units

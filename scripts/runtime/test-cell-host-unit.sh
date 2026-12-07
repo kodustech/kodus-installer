@@ -67,7 +67,7 @@ EOF
     chmod 755 "$H/bin/docker" "$H/bin/systemctl" "$H/bin/curl"
     # 16 GB of which 6 GB are used by the host's other apps.
     meminfo 16384 10240
-    export STUB_H=$H KODUS_CELL_ROOT=$H/root KODUS_CELL_DOCKER=$H/bin/docker KODUS_CELL_SYSTEMCTL=$H/bin/systemctl
+    export H STUB_H=$H KODUS_CELL_ROOT=$H/root KODUS_CELL_DOCKER=$H/bin/docker KODUS_CELL_SYSTEMCTL=$H/bin/systemctl
     export KODUS_CELL_SYSTEMD_RUN=$H/systemd-run KODUS_CELL_MEMINFO=$H/meminfo PATH="$H/bin:$PATH"
 }
 meminfo() { printf 'MemTotal:       %d kB\nMemFree:        1024 kB\nMemAvailable:   %d kB\n' $(($1 * 1024)) $(($2 * 1024)) >"$H/meminfo"; }
@@ -133,6 +133,10 @@ upgraded() { # upgraded [ARGS...]: then upgraded with ARGS
     ${UNITS_SETUP:-true}
     cmd_upgrade
 }
+
+# child FN [ARGS...]: FN in a bash of its own under set -e, as cell-host.sh
+# runs (a failing command stops it); its exit status, its output on ours.
+child() { bash "$SELF" --run "$@"; }
 
 # What a test checks.
 has() { grep -F -- "$1" "$2" >/dev/null || { printf 'no "%s" in %s:\n' "$1" "$2"; cat "$2" 2>/dev/null; return 1; }; }
@@ -410,10 +414,41 @@ test_check_warns_on_a_tight_docker_data_root() {
     has "Docker's data root /srv/docker has 25 GB free" "$H/found"
 }
 
+# Finding: upgrade pointed `current` at the new release before the observer
+# image was built and the config written: a failure there left the running
+# cell's next restart on new binaries with the old config and units.
+test_failed_upgrade_leaves_the_running_release_untouched() {
+    new_host
+    installed
+    local cur env units
+    cur=$(readlink "$OPT/current")
+    env=$(cat "$ETC/cell.env") units=$(cat "$UNITS/kodus-cell-egress.service")
+    : >"$H/systemctl.log"
+    if STUB_BUILD_FAIL=1 child upgraded --release r2; then
+        echo "upgrade succeeded with a failing observer build"; return 1
+    fi
+    [ "$(readlink "$OPT/current")" = "$cur" ] || { echo "current moved to $(readlink "$OPT/current")"; return 1; }
+    [ "$(cat "$ETC/cell.env")" = "$env" ] || { echo "cell.env changed"; return 1; }
+    [ "$(cat "$UNITS/kodus-cell-egress.service")" = "$units" ] || { echo "units changed"; return 1; }
+    hasnt "restart" "$H/systemctl.log"
+}
+
+test_upgrade_flips_current_after_staging_then_restarts() {
+    new_host
+    installed
+    : >"$H/systemctl.log"
+    upgraded --release r2
+    case "$(readlink "$OPT/current")" in */r2-*) ;; *) echo "current: $(readlink "$OPT/current")"; return 1 ;; esac
+    has "KODUS_CELL_RELEASE=r2" "$ETC/cell.env"
+    test -s "$H/root$(readlink "$OPT/current")/cell.yaml"
+    has "restart kodus-cell.target" "$H/systemctl.log"
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
-    trap '[ -z "${H:-}" ] || rm -rf "$H"' EXIT
-    "$2"
+    # A test removes the host it made; a child step (child) leaves it.
+    [ -n "${H:-}" ] || trap '[ -z "${H:-}" ] || rm -rf "$H"' EXIT
+    "${@:2}"
     exit 0
 fi
 TESTS=("$@")

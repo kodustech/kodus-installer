@@ -729,13 +729,17 @@ install_binaries() { # install_binaries SOURCE -> sets REL_DIR (real path)
     printf '%s\n' "$src" >"$PREFIX$REL_DIR/source"
 }
 
-activate_release() { # current -> REL_DIR, previous -> what current was
+# activate_release: the last step before the restart, once everything the
+# release needs is staged: current -> REL_DIR, previous -> what current was,
+# and REL_DIR's config and units in place.
+activate_release() {
     local cur
     cur=$(readlink "$OPT/current" 2>/dev/null || true)
     if [ -n "$cur" ] && [ "$cur" != "$REL_DIR" ]; then
         ln -sfn "$cur" "$OPT/previous"
     fi
     ln -sfn "$REL_DIR" "$OPT/current"
+    apply_release_config "$PREFIX$REL_DIR"
 }
 
 build_observer_image() { # the observer image: cmd/observer at /observer, nothing else
@@ -838,11 +842,15 @@ render_unit() {
     fi
 }
 
-write_config() {
-    local injector_args='' sandbox_args='' browser_args=''
+# stage_config: the release's config and units, written into its own
+# directory only (REL_DIR: cell.yaml, cell.env, cell-reaper.env, systemd/).
+# Nothing the running cell reads changes until apply_release_config: each
+# release keeps the settings and units it ran with, for a rollback too.
+stage_config() {
+    local injector_args='' sandbox_args='' browser_args='' st="$PREFIX$REL_DIR"
     umask 077
-    mkdir -p "$ETC" "$WORKDIR/work" "$WORKDIR/state" "$WORKDIR/mirror-cache"
-    cat >"$ETC/cell.yaml" <<EOF
+    mkdir -p "$st/systemd"
+    cat >"$st/cell.yaml" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh. Paths only, no secret.
 hubUrl: $HUB_URL
 driver: docker-gvisor
@@ -876,7 +884,7 @@ EOF
         [ -n "$SANDBOX_CPUS" ] && sandbox_args="$sandbox_args -sandbox-cpus $SANDBOX_CPUS"
     fi
     [ -n "$BROWSER_IMAGE" ] && browser_args="-gvisor-browser-image $BROWSER_IMAGE"
-    cat >"$ETC/cell.env" <<EOF
+    cat >"$st/cell.env" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by the kodus-cell units.
 CELL_ID=$CELL_ID
 KODUS_CELL_RELEASE=$RELEASE
@@ -903,27 +911,45 @@ INJECTOR_DOCKER_ARGS=
 INJECTOR_ARGS="$injector_args"
 CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 -memory-reserve-mb $MEMORY_RESERVE_MB${MEMORY_ALLOCATABLE_MB:+ -memory-allocatable-mb $MEMORY_ALLOCATABLE_MB} $sandbox_args $browser_args${EXTRA_CELL_ARGS:+ $EXTRA_CELL_ARGS}"
 EOF
-    cat >"$REAPER_ENV" <<EOF
+    cat >"$st/cell-reaper.env" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by kodus-cell-reaper.service.
 CELL_ID=$CELL_ID
 WORKDIR=$WORKDIR_R/work
 EGRESS=$EGRESS_NAME
 EOF
-    chmod 600 "$ETC/cell.env" "$REAPER_ENV"
-    # Each release keeps the settings it ran with, for rollback.
-    cp "$ETC/cell.env" "$PREFIX$REL_DIR/cell.env"
-    chmod 700 "$WORKDIR/mirror-cache"
-    mkdir -p "$UNITS"
+    chmod 600 "$st/cell.env" "$st/cell-reaper.env"
     local u
-    # Each release keeps the units it ran with too: a rollback puts them back
-    # (the egress and the injector take flags an older release does not know).
-    mkdir -p "$PREFIX$REL_DIR/systemd"
     for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
-        [ -f "$RT_DATA/cell/systemd/$u" ] || { rm -f "$UNITS/$u"; continue; }
-        render_unit "$RT_DATA/cell/systemd/$u" "$UNITS/$u"
-        chmod 644 "$UNITS/$u"
-        cp "$UNITS/$u" "$PREFIX$REL_DIR/systemd/$u"
+        [ -f "$RT_DATA/cell/systemd/$u" ] || continue
+        render_unit "$RT_DATA/cell/systemd/$u" "$st/systemd/$u"
+        chmod 644 "$st/systemd/$u"
     done
+}
+
+# apply_release_config DIR: what DIR (a release directory, under PREFIX)
+# staged becomes what the units read. A release from before a file was kept
+# leaves the current one (and says so for the units: the egress and the
+# injector take flags an older release does not know).
+apply_release_config() {
+    local d=$1 u
+    umask 077
+    mkdir -p "$ETC" "$UNITS" "$WORKDIR/work" "$WORKDIR/state" "$WORKDIR/mirror-cache"
+    chmod 700 "$WORKDIR/mirror-cache"
+    [ ! -s "$d/cell.yaml" ] || cp "$d/cell.yaml" "$ETC/cell.yaml"
+    [ ! -s "$d/cell.env" ] || cp "$d/cell.env" "$ETC/cell.env"
+    [ ! -s "$d/cell-reaper.env" ] || cp "$d/cell-reaper.env" "$REAPER_ENV"
+    if [ -d "$d/systemd" ]; then
+        for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
+            if [ -s "$d/systemd/$u" ]; then
+                cp "$d/systemd/$u" "$UNITS/$u"
+                chmod 644 "$UNITS/$u"
+            else
+                rm -f "${UNITS:?}/${u:?}"
+            fi
+        done
+    else
+        rt_warn "${d#"$PREFIX"} kept no units: the current ones stay, and they pass flags (-injector-addr, -trusted-proxies, -cell-ca-cert) a release before them does not know."
+    fi
 }
 
 # --- enrollment -------------------------------------------------------------
@@ -955,7 +981,7 @@ register_cell() {
     mkdir -p "$ETC/identity"
     # The token goes in the environment, never on the command line. No
     # -topology: the cell registers with the token's (made in Settings → Cells).
-    KODUS_CELL_REGISTRATION_TOKEN=$token "$PREFIX$(readlink "$OPT/current")/bin/cell" register -hub "$(hub_https)" -ca "$ETC/hub-ca.pem" \
+    KODUS_CELL_REGISTRATION_TOKEN=$token "$PREFIX$REL_DIR/bin/cell" register -hub "$(hub_https)" -ca "$ETC/hub-ca.pem" \
         -out "$ETC/identity"
     CELL_ID=$(cell_id_of "$ETC/identity/cert.pem")
     [ -n "$CELL_ID" ] || rt_die "cell register wrote no certificate"
@@ -1030,11 +1056,11 @@ cmd_install() {
     mkdir -p "$ETC" "$OPT/releases"
     cp "$HUB_CA" "$ETC/hub-ca.pem"
     install_binaries "$CELL_SOURCE"
-    activate_release
     build_observer_image
     register_cell
     write_local_pki
-    write_config
+    stage_config
+    activate_release
     start_units
     rt_ok "Cell $CELL_ID installed (release $RELEASE, $(readlink "$OPT/current"))."
     rt_info "Verify: journalctl -u kodus-cell -f (cell.hello, alerts.source_available); the Runtime screens list the cell."
@@ -1055,10 +1081,12 @@ cmd_upgrade() {
     run_checks
     report docker-gvisor || exit 1
     resolve_images
+    # Everything of the new release is staged beside the running one; only
+    # then does current move, and the cell restart.
     install_binaries "$CELL_SOURCE"
-    activate_release
     build_observer_image
-    write_config
+    stage_config
+    activate_release
     # The deploy order of the Runtime: injector, egress, then the agent (the
     # agent refuses work until both alert feeds answer).
     run "$SYSTEMCTL" daemon-reload
@@ -1073,17 +1101,10 @@ cmd_rollback() {
     cur=$(readlink "$OPT/current")
     ln -sfn "$prev" "$OPT/current"
     ln -sfn "$cur" "$OPT/previous"
-    # The images it ran with (observer, builder, sandbox) come back with it.
-    [ -s "$PREFIX$prev/cell.env" ] && cp "$PREFIX$prev/cell.env" "$ETC/cell.env"
-    local u
-    if [ -d "$PREFIX$prev/systemd" ]; then
-        for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
-            [ -s "$PREFIX$prev/systemd/$u" ] && cp "$PREFIX$prev/systemd/$u" "$UNITS/$u"
-        done
-        run "$SYSTEMCTL" daemon-reload
-    else
-        rt_warn "$prev kept no units: the current ones stay, and they pass flags (-injector-addr, -trusted-proxies, -cell-ca-cert) a release before them does not know."
-    fi
+    # The images it ran with (observer, builder, sandbox), its config and
+    # its units come back with it.
+    apply_release_config "$PREFIX$prev"
+    run "$SYSTEMCTL" daemon-reload
     run "$SYSTEMCTL" restart kodus-cell.target
     rt_ok "Cell restarted on $prev."
 }
