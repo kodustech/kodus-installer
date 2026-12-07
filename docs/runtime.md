@@ -241,9 +241,12 @@ What bounds the cell on a shared host:
   that the host owns; `cell-host.sh` sets up none of them.
 
 The egress and the injector share `kodus-cell-enforcers` (`10.214.0.0/29`, internal, outside the claims'
-`10.213.0.0/16`). If that subnet is taken on the host, set `ENFORCERS_SUBNET`, `EGRESS_ENFORCER_IP` and
-`INJECTOR_ENFORCER_IP` in `/etc/kodus/cell/cell.env`, `docker network rm kodus-cell-enforcers`, and restart
-`kodus-cell.target`; `upgrade` keeps them.
+`10.213.0.0/16`). `check` and `install` refuse a host where a Docker network or a route overlaps either, and a port
+the cell needs on `127.0.0.1` that another program holds (`9443` and `9445`, published by the egress and injector
+units, cannot move: Portainer's `9443` has to; the agent's metrics `9466` moves with `--metrics-port`). If the
+enforcers subnet is taken, `--enforcers-subnet <a free /29>` (the egress takes `.2`, the injector `.3`; `upgrade`
+keeps it); on an installed cell also `docker network rm kodus-cell-enforcers` before the upgrade. The claims' pool is
+not a setting of the cell: move the other network off it.
 
 The agent bundles the host's public roots (`/etc/ssl/certs/ca-certificates.crt`, or RHEL's or Alpine's: `check` names
 the one it finds) with the injector's CA (`-cell-ca-cert /etc/kodus/cell/injector/cell-ca.pem`, the certificate only)
@@ -342,7 +345,7 @@ Restore after the product database: `scripts/runtime/restore.sh --from /backups/
 | 3420 | runtime-worker evidence | cells (upload), browsers (signed URLs) | your proxy |
 | 3430 | runtime-worker sandbox/env sessions | API, worker (compose network) | HMAC-signed requests |
 | 8200 | runtime-openbao | API (compose network), cell injectors | OpenBao CA |
-| 9443, 9445, 9466 | cell egress, injector, agent metrics | the agent, on the cell host's loopback | cell-local CA (the agent verifies them with it only, and the hub with the hub CA only) |
+| 9443, 9445, 9466 | cell egress, injector, agent metrics (`--metrics-port`) | the agent, on the cell host's loopback; checked free before install | cell-local CA (the agent verifies them with it only, and the hub with the hub CA only) |
 
 RabbitMQ user `kodus_runtime` on the product vhost (set by `install.sh` on the bundled broker; on an external broker,
 create it with these): configure `^(workflow\.jobs\.runtime_(run|control)\.queue|amq\.gen-.*)$`, write

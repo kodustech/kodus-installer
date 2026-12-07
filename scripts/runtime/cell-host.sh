@@ -53,6 +53,9 @@
 #   --slice-tasks-max N MAX tasks of kodus-cell.slice (default 4096). The slice
 #                       is installed when the cell release's units ship it;
 #                       all three are kept across upgrades
+#   --metrics-port N    the agent's /metrics on 127.0.0.1 (default 9466; kept)
+#   --enforcers-subnet CIDR  the /29 of the egress-injector network (default
+#                       10.214.0.0/29; the egress takes .2, the injector .3; kept)
 #   --gvisor-archive F  gvisor.tar.bz2 already downloaded; still checked
 #                       against runtime/gvisor.tsv
 #   --reinstall-runsc   replace a runsc that is already registered
@@ -94,6 +97,12 @@ INJECTOR_NAME=kodus-cell-injector
 # networks (kodus-ai apps/runtime-cell/scripts/dev-gvisor-cell.sh).
 ENFORCERS_NAME=kodus-cell-enforcers
 DEFAULT_ENFORCERS_SUBNET=10.214.0.0/29 DEFAULT_EGRESS_ENFORCER_IP=10.214.0.2 DEFAULT_INJECTOR_ENFORCER_IP=10.214.0.3
+# Where the cell takes each claim network's /24 (kodus-ai apps/runtime-cell
+# internal/placement/docker DefaultPool); not a setting of the cell.
+CLAIM_POOL=10.213.0.0/16
+# The control ports the egress and injector units publish on 127.0.0.1 (fixed
+# in the units), and the agent's metrics (cell.yaml metricsAddr).
+EGRESS_CONTROL_PORT=9443 INJECTOR_CONTROL_PORT=9445 DEFAULT_METRICS_PORT=9466
 # The public roots the cell bundles with the injector's CA for the machines of
 # a claim with org secrets: the host's own trust store (kodus-ai
 # apps/runtime-cell/internal/machinetrust SystemRootFiles).
@@ -105,7 +114,7 @@ COMMAND=${1:-}
 [ $# -gt 0 ] && shift
 BUNDLE='' TOKEN_FILE='' RELEASE='' CELL_IMAGE_ARG='' CELL_BIN_DIR='' WORKDIR_R='' DEFAULT_WORKDIR=/var/lib/kodus-cell
 EXTRA_CELL_ARGS='' EXTRA_CELL_ARGS_SET=0 MEMORY_RESERVE_MB='' MEMORY_ALLOCATABLE_MB=''
-SLICE_MEMORY_MAX_MB='' SLICE_CPU_QUOTA='' SLICE_TASKS_MAX=''
+SLICE_MEMORY_MAX_MB='' SLICE_CPU_QUOTA='' SLICE_TASKS_MAX='' METRICS_PORT=''
 EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPUS='' GVISOR_ARCHIVE='' REINSTALL_RUNSC=0
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
@@ -128,6 +137,14 @@ while [ $# -gt 0 ]; do
         --slice-memory-max-mb) SLICE_MEMORY_MAX_MB=${2:?}; shift 2 ;;
         --slice-cpu-quota) SLICE_CPU_QUOTA=${2:?}; shift 2 ;;
         --slice-tasks-max) SLICE_TASKS_MAX=${2:?}; shift 2 ;;
+        --metrics-port) METRICS_PORT=${2:?}; shift 2 ;;
+        --enforcers-subnet)
+            ENFORCERS_SUBNET=${2:?}
+            [[ $ENFORCERS_SUBNET =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)/29$ ]] || rt_die "--enforcers-subnet $ENFORCERS_SUBNET: a /29 (a.b.c.d/29)"
+            EGRESS_ENFORCER_IP="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.$((BASH_REMATCH[4] + 2))"
+            INJECTOR_ENFORCER_IP="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.$((BASH_REMATCH[4] + 3))"
+            shift 2
+            ;;
         --gvisor-archive) GVISOR_ARCHIVE=${2:?}; shift 2 ;;
         --reinstall-runsc) REINSTALL_RUNSC=1; shift ;;
         --min-free-gb) MIN_FREE_GB=${2:?}; shift 2 ;;
@@ -171,6 +188,7 @@ settings_defaults() {
         [ -n "$SLICE_MEMORY_MAX_MB" ] || SLICE_MEMORY_MAX_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_MEMORY_MAX_MB)
         [ -n "$SLICE_CPU_QUOTA" ] || SLICE_CPU_QUOTA=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_CPU_QUOTA)
         [ -n "$SLICE_TASKS_MAX" ] || SLICE_TASKS_MAX=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_TASKS_MAX)
+        [ -n "$METRICS_PORT" ] || METRICS_PORT=$(rt_env_get "$ETC/cell.env" KODUS_CELL_METRICS_PORT)
     fi
     # The reserve is read once, at install, before the cell holds any memory:
     # what the host's other apps (Kodus itself, on a shared server) use then,
@@ -191,6 +209,8 @@ settings_defaults() {
     fi
     [ -n "$SLICE_CPU_QUOTA" ] || SLICE_CPU_QUOTA=$(($(host_cpus) * 75))
     SLICE_TASKS_MAX=${SLICE_TASKS_MAX:-4096}
+    METRICS_PORT=${METRICS_PORT:-$DEFAULT_METRICS_PORT}
+    case "$METRICS_PORT" in '' | *[!0-9]*) rt_die "--metrics-port $METRICS_PORT: a port number" ;; esac
     local v
     for v in "--slice-memory-max-mb:$SLICE_MEMORY_MAX_MB" "--slice-cpu-quota:$SLICE_CPU_QUOTA" "--slice-tasks-max:$SLICE_TASKS_MAX"; do
         case "${v#*:}" in '' | 0 | *[!0-9]*) rt_die "${v%%:*} ${v#*:}: a whole number above 0" ;; esac
@@ -415,6 +435,93 @@ check_hub() {
     fi
 }
 
+# --- ports and subnets ---------------------------------------------------------
+listening_ports() { # the TCP ports something listens on here, one a line
+    if command -v ss >/dev/null 2>&1; then
+        ss -Hltn 2>/dev/null | awk '{ n = split($4, a, ":"); print a[n] }'
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk 'NR > 2 { n = split($4, a, ":"); print a[n] }'
+    else
+        return 1
+    fi
+}
+
+port_is_the_cells() { # port_is_the_cells PORT: the cell's own (re-install, upgrade)
+    if [ "$1" = "$METRICS_PORT" ]; then
+        "$SYSTEMCTL" is-active kodus-cell.service >/dev/null 2>&1
+    else
+        "$DOCKER" ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E "^kodus-cell-(egress|injector) .*:$1->" >/dev/null
+    fi
+}
+
+check_ports() {
+    local listening p what
+    if ! listening=$(listening_ports); then
+        warn "neither ss nor netstat is installed: ports $EGRESS_CONTROL_PORT, $INJECTOR_CONTROL_PORT and $METRICS_PORT on 127.0.0.1 not checked"
+        return 0
+    fi
+    for p in "$EGRESS_CONTROL_PORT:the egress's control port" "$INJECTOR_CONTROL_PORT:the injector's control port" "$METRICS_PORT:the agent's metrics"; do
+        what=${p#*:} p=${p%%:*}
+        if printf '%s\n' "$listening" | grep -x -- "$p" >/dev/null && ! port_is_the_cells "$p"; then
+            if [ "$p" = "$METRICS_PORT" ]; then
+                miss "127.0.0.1:$p ($what) is taken by another program (ss -ltnp 'sport = :$p' names it). FIX: --metrics-port <a free port>"
+            else
+                miss "127.0.0.1:$p ($what) is taken by another program (ss -ltnp 'sport = :$p' names it; Portainer uses 9443). FIX: move that program off port $p; the cell's units publish it and cannot move it"
+            fi
+        fi
+    done
+}
+
+# cidr_overlap A B: true when two IPv4 CIDRs share an address.
+ip4_int() { local IFS=.; set -- $1; printf '%d' $(((${1:-0} << 24) + (${2:-0} << 16) + (${3:-0} << 8) + ${4:-0})); }
+cidr_overlap() {
+    local a=${1%/*} al=${1#*/} b=${2%/*} bl=${2#*/} l mask
+    case "$1$2" in *:*) return 1 ;; esac
+    [ "$al" != "$1" ] || al=32
+    [ "$bl" != "$2" ] || bl=32
+    l=$((al < bl ? al : bl))
+    mask=$(((0xFFFFFFFF << (32 - l)) & 0xFFFFFFFF))
+    [ $(($(ip4_int "$a") & mask)) = $(($(ip4_int "$b") & mask)) ]
+}
+
+host_routes() { # the host's IPv4 routes outside Docker's bridges, one CIDR a line
+    command -v ip >/dev/null 2>&1 || return 0
+    ip -4 route show 2>/dev/null | awk '$1 ~ /\// && $0 !~ / dev (docker|br-|veth)/ { print $1 }'
+}
+
+docker_subnets() { # NAME|SUBNETS|kodus.cell label, a network a line
+    local ids
+    ids=$("$DOCKER" network ls -q 2>/dev/null) || return 0
+    [ -n "$ids" ] || return 0
+    # shellcheck disable=SC2086 # one id a word
+    "$DOCKER" network inspect --format '{{.Name}}|{{range .IPAM.Config}}{{.Subnet}} {{end}}|{{index .Labels "kodus.cell"}}' $ids 2>/dev/null || true
+}
+
+check_subnets() {
+    local line name nets label net r
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        name=${line%%|*} label=${line##*|} nets=${line#*|} nets=${nets%|*}
+        # The cell's own: its enforcers network and its claims' networks.
+        [ "$name" != "$ENFORCERS_NAME" ] || continue
+        case "$label" in '' | '<no value>') ;; *) continue ;; esac
+        for net in $nets; do
+            cidr_overlap "$net" "$CLAIM_POOL" &&
+                miss "Docker network $name ($net) overlaps $CLAIM_POOL, where the cell takes its claims' networks. FIX: recreate $name on another subnet (the cell's pool is not a setting)"
+            cidr_overlap "$net" "$ENFORCERS_SUBNET" &&
+                miss "Docker network $name ($net) overlaps the enforcers network $ENFORCERS_SUBNET. FIX: --enforcers-subnet <a free /29>"
+        done
+    done < <(docker_subnets)
+    while IFS= read -r r; do
+        [ -n "$r" ] || continue
+        cidr_overlap "$r" "$CLAIM_POOL" &&
+            miss "route $r overlaps $CLAIM_POOL, where the cell takes its claims' networks: claims could not reach that network, or it them. FIX: move that network off $CLAIM_POOL (the cell's pool is not a setting)"
+        cidr_overlap "$r" "$ENFORCERS_SUBNET" &&
+            miss "route $r overlaps the enforcers network $ENFORCERS_SUBNET. FIX: --enforcers-subnet <a free /29>"
+    done < <(host_routes)
+    return 0
+}
+
 run_checks() { # run_checks [skip-runsc]
     MISSING=() WARNINGS=() OKS=()
     KERNEL_VERSION=0
@@ -427,6 +534,8 @@ run_checks() { # run_checks [skip-runsc]
         check_cgroup_v2 optional
         check_disk_gvisor
         check_memory
+        check_ports
+        check_subnets
         check_hub
     fi
 }
@@ -715,7 +824,7 @@ regions: [self-hosted]
 workDir: $WORKDIR_R/work
 stateDir: $WORKDIR_R/state
 gitApi: ${GIT_API:-https://api.github.com}
-metricsAddr: 127.0.0.1:9466
+metricsAddr: 127.0.0.1:$METRICS_PORT
 autoRenew: true
 tls:
   ca: $ETC_R/identity/ca.pem
@@ -752,6 +861,7 @@ KODUS_CELL_MEMORY_ALLOCATABLE_MB=$MEMORY_ALLOCATABLE_MB
 KODUS_CELL_SLICE_MEMORY_MAX_MB=$SLICE_MEMORY_MAX_MB
 KODUS_CELL_SLICE_CPU_QUOTA=$SLICE_CPU_QUOTA
 KODUS_CELL_SLICE_TASKS_MAX=$SLICE_TASKS_MAX
+KODUS_CELL_METRICS_PORT=$METRICS_PORT
 KODUS_CELL_EGRESS_ALLOW=$EGRESS_ALLOW
 KODUS_CELL_SANDBOX_POOL=$SANDBOX_POOL
 KODUS_CELL_SANDBOX_MEMORY_MB=$SANDBOX_MEMORY_MB
@@ -969,7 +1079,7 @@ cmd_status() {
         printf '%-28s %s\n' "$u" "$("$SYSTEMCTL" is-active "$u" 2>/dev/null || true)"
     done
     if command -v curl >/dev/null 2>&1; then
-        curl -fsS --max-time 5 http://127.0.0.1:9466/metrics 2>/dev/null | grep -E '^cell_(claims|free_slots|hub_connected|deadman)' || true
+        curl -fsS --max-time 5 "http://127.0.0.1:$(rt_env_get "$ETC/cell.env" KODUS_CELL_METRICS_PORT | grep . || echo "$DEFAULT_METRICS_PORT")/metrics" 2>/dev/null | grep -E '^cell_(claims|free_slots|hub_connected|deadman)' || true
     fi
 }
 

@@ -55,7 +55,7 @@ case "$1 $2" in
 esac
 exit 0
 EOF
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$STUB_H/systemctl.log"\ncase "$1" in is-active) echo active ;; esac\nexit 0\n' >"$H/bin/systemctl"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$STUB_H/systemctl.log"\ncase "$1" in is-active) [ "${STUB_ACTIVE:-0}" = 1 ] || { echo inactive; exit 3; }; echo active ;; esac\nexit 0\n' >"$H/bin/systemctl"
     # The agent's /metrics: the file $STUB_H/metrics; refused when absent.
     cat >"$H/bin/curl" <<'EOF'
 #!/bin/sh
@@ -295,6 +295,93 @@ test_units_without_a_slice_still_install() {
     installed
     [ ! -e "$UNITS/kodus-cell.slice" ]
     test -s "$UNITS/kodus-cell.service"
+}
+
+# checks MISSING|WARNINGS FUNCTION: what one check found, a line each, in $H/found.
+checks() {
+    MISSING=() WARNINGS=() OKS=()
+    "$2"
+    local m
+    : >"$H/found"
+    if [ "$1" = MISSING ]; then
+        for m in ${MISSING[@]+"${MISSING[@]}"}; do printf '%s\n' "$m" >>"$H/found"; done
+    else
+        for m in ${WARNINGS[@]+"${WARNINGS[@]}"}; do printf '%s\n' "$m" >>"$H/found"; done
+    fi
+}
+
+# Finding: the egress and injector publish 127.0.0.1:9443 and :9445 and the
+# agent serves metrics on :9466, never checked: Portainer's 9443 makes the
+# egress fail to start (and with it the cell) or the cell hit the wrong server.
+test_check_refuses_a_port_another_app_holds() {
+    new_host
+    load check
+    settings_defaults
+    listening_ports() { printf '9443\n22\n'; }
+    checks MISSING check_ports
+    has "127.0.0.1:9443 (the egress's control port) is taken by another program" "$H/found"
+    has "FIX:" "$H/found"
+}
+
+test_check_accepts_the_cells_own_ports() {
+    new_host
+    load check
+    settings_defaults
+    listening_ports() { printf '9443\n9445\n9466\n'; }
+    printf 'kodus-cell-egress 127.0.0.1:9443->9443/tcp\nkodus-cell-injector 127.0.0.1:9445->9445/tcp\n' >"$H/ps"
+    STUB_ACTIVE=1 checks MISSING check_ports
+    [ ! -s "$H/found" ] || { cat "$H/found"; return 1; }
+}
+
+test_metrics_port_is_configurable_and_kept() {
+    new_host
+    installed --metrics-port 9476
+    has "metricsAddr: 127.0.0.1:9476" "$ETC/cell.yaml"
+    upgraded
+    has "metricsAddr: 127.0.0.1:9476" "$ETC/cell.yaml"
+}
+
+# Finding: the enforcers network (10.214.0.0/29) and the claims' pool
+# (10.213.0.0/16) were never checked against the host's networks: an overlap
+# cuts the customer's own containers or LAN off, or the cell's claims.
+test_check_refuses_networks_on_the_cells_subnets() {
+    new_host
+    printf 'n1 app_default|10.213.4.0/24 |\nn2 vpn|10.214.0.0/24 |\n' >"$H/networks"
+    load check
+    settings_defaults
+    host_routes() { :; }
+    checks MISSING check_subnets
+    has "Docker network app_default (10.213.4.0/24) overlaps 10.213.0.0/16" "$H/found"
+    has "Docker network vpn (10.214.0.0/24) overlaps the enforcers network 10.214.0.0/29" "$H/found"
+    has "FIX: --enforcers-subnet" "$H/found"
+}
+
+test_check_refuses_a_route_on_the_claims_pool() {
+    new_host
+    load check
+    settings_defaults
+    host_routes() { printf '10.0.0.0/8\n192.168.1.0/24\n'; }
+    checks MISSING check_subnets
+    has "route 10.0.0.0/8 overlaps 10.213.0.0/16" "$H/found"
+}
+
+test_check_ignores_the_cells_own_networks() {
+    new_host
+    printf 'n3 kodus-cell-enforcers|10.214.0.0/29 |\nn4 claim-x|10.213.7.0/24 |cell-unit\nn5 bridge|172.17.0.0/16 |\n' >"$H/networks"
+    load check
+    settings_defaults
+    host_routes() { printf '172.17.0.0/16\n'; }
+    checks MISSING check_subnets
+    [ ! -s "$H/found" ] || { cat "$H/found"; return 1; }
+}
+
+test_enforcers_subnet_flag_moves_both_addresses() {
+    new_host
+    installed --enforcers-subnet 10.250.0.8/29
+    has "ENFORCERS_SUBNET=10.250.0.8/29" "$ETC/cell.env"
+    has "EGRESS_ENFORCER_IP=10.250.0.10" "$ETC/cell.env"
+    has "INJECTOR_ENFORCER_IP=10.250.0.11" "$ETC/cell.env"
+    fails_with "--enforcers-subnet 10.250.0.0/30: a /29" installed --enforcers-subnet 10.250.0.0/30
 }
 
 # --- runner ------------------------------------------------------------------
