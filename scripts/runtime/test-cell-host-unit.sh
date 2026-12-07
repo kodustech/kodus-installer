@@ -343,6 +343,30 @@ test_units_without_a_slice_still_install() {
     test -s "$UNITS/kodus-cell.service"
 }
 
+# Finding: every cell host held one injector AppRole (from the bundle) whose
+# policy read every organization's secrets. The injector now reads a claim's
+# secrets with the token the hub mints for that claim, and holds none.
+test_cell_holds_no_static_openbao_approle() {
+    new_host
+    local b
+    b=$(bundle)
+    printf 'HUB_URL=wss://hub.example.internal:3410/cells\nOPENBAO_ADDR=https://hub.example.internal:8200\nGIT_API=https://api.github.com\n' >"$b/cell-host.conf"
+    cp "$b/hub-ca.pem" "$b/openbao-ca.pem"
+    # What a bundle of the old model carried, and what an earlier install left.
+    printf role >"$b/injector-role-id" && printf secret >"$b/injector-secret-id"
+    mkdir -p "$H/root/etc/kodus/cell/injector"
+    printf role >"$H/root/etc/kodus/cell/injector/openbao-injector-role-id"
+    printf secret >"$H/root/etc/kodus/cell/injector/openbao-injector-secret-id"
+    load install --bundle "$b"
+    stub_steps
+    cmd_install >/dev/null
+    has "-openbao-addr https://hub.example.internal:8200 -openbao-ca /etc/kodus/injector/openbao-ca.pem" "$ETC/cell.env"
+    hasnt "role-id" "$ETC/cell.env"
+    hasnt "secret-id" "$ETC/cell.env"
+    test -s "$ETC/injector/openbao-ca.pem"
+    if [ -n "$(find "$ETC/injector" -name '*role-id*' -o -name '*secret-id*')" ]; then echo "an AppRole file is left on the host"; return 1; fi
+}
+
 # checks MISSING|WARNINGS FUNCTION: what one check found, a line each, in $H/found.
 checks() {
     MISSING=() WARNINGS=() OKS=()

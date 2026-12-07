@@ -6,7 +6,9 @@
 # 0600); only the files a container mounts are 0640, group 60420, which the
 # containers read through group_add (scripts/runtime/lib.sh, RT_FILES_GID).
 # Every file is written atomically and never through a symbolic link. Safe to re-run: what must survive (passwords, the sealing key,
-# the CAs, OpenBao's unseal key and AppRole ids) is generated once; the env
+# the CAs, OpenBao's unseal key and AppRole ids) is generated once (the admin
+# AppRole's secret id only for a new OpenBao: it moves offline after the first
+# start); the env
 # files and the pgpass are derived again from it and from .env on every run,
 # and leaf certificates are re-issued when missing, expiring within 30 days,
 # when their names changed, or with --rotate-certs.
@@ -16,10 +18,12 @@
 #   hub.env, runtime-worker.env, product-api.env, product-worker.env, init.env
 #   pki/                Runtime CA (hub certificate, enrolled cells), worker CA,
 #                       the hub's and the worker's certificates
-#   openbao/            OpenBao's CA; server/: TLS, unseal.key, AppRole ids,
-#                       pgpass; policies/ (the injector's narrowed with --injector-org)
+#   openbao/            OpenBao's CA; server/: TLS, unseal.key, the role and
+#                       secret ids of the AppRoles api (the product API), hub
+#                       (mints each claim's token) and admin (break-glass:
+#                       scripts/runtime/openbao-admin.sh), pgpass; policies/
 #   cell-host/          what a cell host needs from here (hub CA, OpenBao CA,
-#                       the injector's AppRole, addresses): copy it to the host
+#                       addresses; no OpenBao credential): copy it to the host
 #
 # Usage: scripts/runtime/generate.sh --hub-host <name or IP cells reach> [options]
 #   --openbao-host <name or IP>   where cell hosts reach OpenBao (default: hub host)
@@ -34,8 +38,10 @@
 #   --hub-bind / --openbao-bind / --evidence-bind <address>
 #                                 (--evidence-bind beyond loopback needs
 #                                 --evidence-insecure-http)
-#   --injector-org <organizationId>  narrow the injector's policy to one org
-#                                 (only before OpenBao's first start)
+#   --hub-proxy-protocol-from <list>  addresses or CIDRs (comma-separated) of
+#                                 the TCP proxies in front of the hub that send a
+#                                 PROXY header (RUNTIME_HUB_PROXY_PROTOCOL_FROM;
+#                                 default none; "none" clears it)
 #   --sandbox-provider runtime|unset  set SANDBOX_PROVIDER=runtime for the API
 #                                 and worker (the review's sandbox on a cell);
 #                                 unset leaves .env's choice (default)
@@ -56,7 +62,7 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}/
 
 ENV_FILE=$(rt_hook KODUS_ENV_FILE "$RT_ROOT/.env")
 ROTATE=0
-SET_HUB_HOST='' SET_OPENBAO_HOST='' SET_EVIDENCE_URL='' SET_GIT_API='' SET_INJECTOR_ORG=''
+SET_HUB_HOST='' SET_OPENBAO_HOST='' SET_EVIDENCE_URL='' SET_GIT_API='' SET_PROXY_FROM=''
 SET_HUB_BIND='' SET_OPENBAO_BIND='' SET_EVIDENCE_BIND='' SET_SANDBOX='' SET_EVIDENCE_INSECURE=''
 SET_PG_SSLMODE='' SET_PG_CA=''
 while [ $# -gt 0 ]; do
@@ -65,7 +71,8 @@ while [ $# -gt 0 ]; do
         --openbao-host) SET_OPENBAO_HOST=${2:?}; shift 2 ;;
         --evidence-url) SET_EVIDENCE_URL=${2:?}; shift 2 ;;
         --git-api) SET_GIT_API=${2:?}; shift 2 ;;
-        --injector-org) SET_INJECTOR_ORG=${2:?}; shift 2 ;;
+        --injector-org) rt_die "--injector-org was removed: no cell holds an OpenBao AppRole any more; the injector reads a claim's secrets with the per-claim token the hub mints, which reads that claim's org only (docs/runtime.md, OpenBao)" ;;
+        --hub-proxy-protocol-from) SET_PROXY_FROM=${2:?}; shift 2 ;;
         --hub-bind) SET_HUB_BIND=${2:?}; shift 2 ;;
         --openbao-bind) SET_OPENBAO_BIND=${2:?}; shift 2 ;;
         --evidence-bind) SET_EVIDENCE_BIND=${2:?}; shift 2 ;;
@@ -84,6 +91,7 @@ rt_require_cmds openssl awk sed grep
 
 umask 077
 rt_state_guard
+rt_openbao_model_guard
 mkdir -p "$RT_STATE"/pki "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
 chmod 700 "$RT_STATE"/pki "$RT_STATE"/openbao "$RT_STATE"/openbao/server "$RT_STATE"/openbao/policies "$RT_STATE"/cell-host
 
@@ -101,7 +109,12 @@ OPENBAO_HOST=$(keep RUNTIME_OPENBAO_HOST "$SET_OPENBAO_HOST" "$HUB_HOST")
 EVIDENCE_INSECURE=$(keep RUNTIME_EVIDENCE_INSECURE_HTTP "$SET_EVIDENCE_INSECURE" false)
 EVIDENCE_URL=$(keep RUNTIME_EVIDENCE_PUBLIC_URL "$SET_EVIDENCE_URL" "http://$HUB_HOST:3420")
 GIT_API=$(keep RUNTIME_GIT_API_BASE "$SET_GIT_API" "https://api.github.com")
-INJECTOR_ORG=$(keep RUNTIME_INJECTOR_ORG "$SET_INJECTOR_ORG" '')
+PROXY_FROM=$(keep RUNTIME_HUB_PROXY_PROTOCOL_FROM "$SET_PROXY_FROM" '')
+[ "$PROXY_FROM" != none ] || PROXY_FROM=''
+# The hub refuses anything but addresses and CIDRs at start; this keeps a
+# typo from reaching hub.env.
+[ -z "$PROXY_FROM" ] || printf '%s\n' "$PROXY_FROM" | grep -E '^[0-9A-Fa-f.:/,]+$' >/dev/null ||
+    rt_die "--hub-proxy-protocol-from: addresses or CIDRs, comma-separated"
 HUB_BIND=$(keep RUNTIME_HUB_BIND "$SET_HUB_BIND" 0.0.0.0)
 OPENBAO_BIND=$(keep RUNTIME_OPENBAO_BIND "$SET_OPENBAO_BIND" 127.0.0.1)
 # The evidence server speaks plain HTTP: loopback, for a TLS proxy on this
@@ -172,7 +185,7 @@ RUNTIME_HUB_HOST=$HUB_HOST
 RUNTIME_OPENBAO_HOST=$OPENBAO_HOST
 RUNTIME_EVIDENCE_PUBLIC_URL=$EVIDENCE_URL
 RUNTIME_GIT_API_BASE=$GIT_API
-RUNTIME_INJECTOR_ORG=$INJECTOR_ORG
+RUNTIME_HUB_PROXY_PROTOCOL_FROM=$PROXY_FROM
 RUNTIME_HUB_BIND=$HUB_BIND
 RUNTIME_OPENBAO_BIND=$OPENBAO_BIND
 RUNTIME_EVIDENCE_BIND=$EVIDENCE_BIND
@@ -208,11 +221,21 @@ OB="$RT_STATE/openbao/server"
 # The static seal key: losing it loses the vault. Kept apart from the database
 # backup (scripts/runtime/backup.sh writes it to its own destination).
 [ -s "$OB/unseal.key" ] || openssl rand 32 | rt_write "$OB/unseal.key"
-for f in api-role-id api-secret-id injector-role-id injector-secret-id; do
-    # No trailing newline: OpenBao's self-init reads the file as is. OpenBao
-    # registers them at its first start only, so they never change after it.
-    [ -s "$OB/$f" ] || openssl rand -hex 24 | tr -d '\n' | rt_write "$OB/$f"
+# The AppRoles kodus-ai docker/openbao/config/initialize.hcl registers at
+# OpenBao's first start (and only then): api (the product API writes org
+# secrets), hub (mints each claim's token), admin (break-glass,
+# scripts/runtime/openbao-admin.sh). No trailing newline: self-init reads the
+# files as is.
+new_id() { openssl rand -hex 24 | tr -d '\n' | rt_write "$1"; }
+for f in api-role-id api-secret-id hub-role-id hub-secret-id; do
+    [ -s "$OB/$f" ] || new_id "$OB/$f"
 done
+# The admin secret id moves offline after the first start (install.sh says
+# so): made only with its role id, for a new OpenBao, never again.
+if [ ! -s "$OB/admin-role-id" ]; then
+    new_id "$OB/admin-role-id"
+    new_id "$OB/admin-secret-id"
+fi
 
 # --- PKI --------------------------------------------------------------------
 key() { openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt | rt_write "$1"; }
@@ -266,14 +289,12 @@ rt_copy "$OBCA/tls.pem" "$OB/tls.pem"
 rt_copy "$OBCA/tls.key" "$OB/tls.key"
 
 # --- policies ---------------------------------------------------------------
-rt_copy "$RT_DATA/openbao/policies/kodus-runtime-api.hcl" "$RT_STATE/openbao/policies/kodus-runtime-api.hcl"
-if [ -n "$INJECTOR_ORG" ]; then
-    printf '%s' "$INJECTOR_ORG" | grep -E '^[A-Za-z0-9-]{1,64}$' >/dev/null || rt_die "--injector-org must be an organization id"
-    sed "s|runtime-kv/data/orgs/+/secrets/+|runtime-kv/data/orgs/$INJECTOR_ORG/secrets/+|" \
-        "$RT_DATA/openbao/policies/kodus-runtime-injector.hcl" | rt_write "$RT_STATE/openbao/policies/kodus-runtime-injector.hcl"
-else
-    rt_copy "$RT_DATA/openbao/policies/kodus-runtime-injector.hcl" "$RT_STATE/openbao/policies/kodus-runtime-injector.hcl"
-fi
+# What initialize.hcl (a new OpenBao) and openbao-admin.sh apply (upgrade.sh)
+# read. The claim policies are static and templated on the claim token's
+# identity metadata: the hub writes no policy.
+for p in api hub admin claim-org claim-environment; do
+    rt_copy "$RT_DATA/openbao/policies/kodus-runtime-$p.hcl" "$RT_STATE/openbao/policies/kodus-runtime-$p.hcl"
+done
 
 # --- derived from .env and the secrets --------------------------------------
 PG_HOST=$(rt_env_get "$ENV_FILE" API_PG_DB_HOST)
@@ -295,10 +316,18 @@ PG="$PG_HOST:$PG_PORT"
 RT_DB_URL="postgres://kodus_runtime:$PG_PW@$PG/kodus_runtime?$PG_QUERY"
 RT_MQ_URL="$MQ_SCHEME://kodus_runtime:$MQ_PW@$MQ_HOST:$MQ_PORT/$MQ_VHOST?heartbeat=60"
 
+# The hub's AppRole: it mints, per claim, the token the cell's injector reads
+# that claim's org secrets with (kodus-ai apps/runtime/src/hub/claims/claim-secret-tokens.ts).
 rt_write "$RT_STATE/hub.env" <<EOF
 RUNTIME_DATABASE_URL=$RT_DB_URL
 RUNTIME_RABBITMQ_URL=$RT_MQ_URL
 RUNTIME_PRODUCT_SECRETS_READ_URL=postgres://kodus_runtime_secrets_reader:$SECRETS_READER_PW@$PG/$PRODUCT_DB?$PG_QUERY
+RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200
+RUNTIME_OPENBAO_MOUNT=runtime-kv
+RUNTIME_OPENBAO_CA_FILE=/runtime/openbao/ca.pem
+RUNTIME_OPENBAO_ROLE_ID_FILE=/runtime/openbao/hub-role-id
+RUNTIME_OPENBAO_SECRET_ID_FILE=/runtime/openbao/hub-secret-id
+RUNTIME_HUB_PROXY_PROTOCOL_FROM=$PROXY_FROM
 EOF
 rt_write "$RT_STATE/runtime-worker.env" <<EOF
 RUNTIME_DATABASE_URL=$RT_DB_URL
@@ -348,8 +377,6 @@ rt_write_pgpass "$PG_HOST" "$PG_PORT" "$OPENBAO_PG_PW"
 CH="$RT_STATE/cell-host"
 rt_copy "$P/ca.pem" "$CH/hub-ca.pem"
 rt_copy "$OBCA/ca.pem" "$CH/openbao-ca.pem"
-rt_copy "$OB/injector-role-id" "$CH/injector-role-id"
-rt_copy "$OB/injector-secret-id" "$CH/injector-secret-id"
 CELL_RELEASE=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_CELL_RELEASE)
 {
     echo "# Written by scripts/runtime/generate.sh; read by scripts/runtime/cell-host.sh --bundle."
@@ -362,3 +389,6 @@ CELL_RELEASE=$(rt_env_get "$RT_STATE/compose.env" KODUS_RUNTIME_CELL_RELEASE)
 rt_state_perms
 rt_ok "Runtime material written to $RT_STATE (values not printed)."
 rt_info "Back up $OB/unseal.key apart from the database backups: without it the vault cannot be read."
+if [ -s "$OB/admin-secret-id" ]; then
+    rt_info "OpenBao's admin AppRole secret id is in $OB/admin-secret-id: OpenBao reads it at its first start only. After that start, move it offline next to the unseal key; scripts/runtime/upgrade.sh takes it back for a run (--openbao-admin-secret-id)."
+fi

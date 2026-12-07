@@ -18,6 +18,13 @@
 #                     (for a key stored in the app that this script cannot
 #                     read: external Postgres). The API still refuses the
 #                     Runtime to an organization whose license does not grant it.
+#   --openbao-admin-secret-id <file>  the admin AppRole's secret id (kept
+#                     offline): once OpenBao is up, re-applies the shipped
+#                     policies, the claim token role and the AppRoles' settings
+#                     with scripts/runtime/openbao-admin.sh apply, before the
+#                     hub starts. initialize.hcl only runs on an empty
+#                     OpenBao, so an upgrade needs it (upgrade.sh passes it).
+#                     Needs curl and python3 on this host.
 #   every option of scripts/runtime/generate.sh (--hub-host, --openbao-host, ...)
 #
 # Kody Runtime runs on the Teams and Enterprise plans: nothing is generated or started unless a
@@ -33,13 +40,14 @@ set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'; }
 
-PROFILE=docker-gvisor RELEASE="${KODUS_RUNTIME_RELEASE:-}" CHECK_ONLY=0 MQ_READY=0 GEN_ARGS=()
+PROFILE=docker-gvisor RELEASE="${KODUS_RUNTIME_RELEASE:-}" CHECK_ONLY=0 MQ_READY=0 GEN_ARGS=() ADMIN_SECRET_ID=''
 while [ $# -gt 0 ]; do
     case "$1" in
         --release) RELEASE=${2:?}; shift 2 ;;
         --check) CHECK_ONLY=1; shift ;;
         --external-rabbitmq-ready) MQ_READY=1; shift ;;
         --skip-license-check) export KODUS_RUNTIME_SKIP_LICENSE_CHECK=1; shift ;;
+        --openbao-admin-secret-id) ADMIN_SECRET_ID=${2:?}; shift 2 ;;
         -h | --help) usage; exit 0 ;;
         --rotate-certs | --evidence-insecure-http) GEN_ARGS+=("$1"); shift ;;
         --*) GEN_ARGS+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
@@ -50,6 +58,10 @@ done
 ENV_FILE="$RT_ROOT/.env"
 [ -f "$ENV_FILE" ] || rt_die ".env not found: install Kodus first (docs/compose.md)"
 docker compose version >/dev/null 2>&1 || rt_die "the Runtime needs Docker Compose v2 (docker compose)"
+if [ -n "$ADMIN_SECRET_ID" ]; then
+    [ -s "$ADMIN_SECRET_ID" ] || rt_die "--openbao-admin-secret-id $ADMIN_SECRET_ID: not found or empty"
+    rt_require_cmds curl python3
+fi
 rt_license_require
 
 # The last install's choices: compose.env, or the one uninstall.sh parked.
@@ -159,6 +171,20 @@ fi
 
 rt_info "OpenBao..."
 rt_compose up -d --wait runtime-openbao
+if [ -n "$ADMIN_SECRET_ID" ]; then
+    # From this host, on the port compose publishes; the certificate names
+    # 127.0.0.1 and --openbao-host.
+    ob_bind=$(rt_env_get "$RT_STATE/settings.env" RUNTIME_OPENBAO_BIND)
+    ob_port=$(rt_env_get "$ENV_FILE" RUNTIME_OPENBAO_PORT)
+    case "$ob_bind" in
+        '' | 0.0.0.0 | 127.* | localhost) ob_addr="https://127.0.0.1:${ob_port:-8200}" ;;
+        *) ob_addr="https://$(rt_env_get "$RT_STATE/settings.env" RUNTIME_OPENBAO_HOST):${ob_port:-8200}" ;;
+    esac
+    rt_info "OpenBao: re-applying the shipped policies and roles (openbao-admin.sh apply)..."
+    BAO_ADDR=$ob_addr BAO_CACERT="$RT_STATE/openbao/ca.pem" BAO_ADMIN_ROLE_ID_FILE="$RT_STATE/openbao/server/admin-role-id" \
+        BAO_ADMIN_SECRET_ID_FILE=$ADMIN_SECRET_ID "$RT_SCRIPTS_DIR/openbao-admin.sh" apply "$RT_STATE/openbao/policies" ||
+        rt_die "openbao-admin.sh apply failed: the hub was not started on policies older than this release"
+fi
 rt_info "Runtime hub (applies the Runtime migrations)..."
 rt_compose up -d --wait runtime-hub
 if [ "$(rt_hook KODUS_RUNTIME_TEST_NO_PRODUCT 0)" = 1 ]; then
@@ -199,13 +225,17 @@ rt_info "Kody Runtime for every organization (release track alpha)..."
     rt_warn "could not set the release track: scripts/runtime/release-track.sh --all --track alpha"
 
 rt_ok "Kody Runtime control plane is up."
+if [ -s "$RT_STATE/openbao/server/admin-secret-id" ]; then
+    rt_warn "OpenBao's admin AppRole secret id is still in $RT_STATE/openbao/server/admin-secret-id. OpenBao read it at its first start and never reads it again: move it offline now, next to the unseal key (it can rewrite the Runtime's OpenBao policies). upgrade.sh takes it back for a run (--openbao-admin-secret-id <file>)."
+fi
 cat <<EOF
 
 An organization that signs up later: scripts/runtime/release-track.sh --all --track alpha
 
 Next, on each cell host (docs/runtime.md, "Cell host"):
-  1. Copy $RT_STATE/cell-host/ to the host privately (0600: it holds the
-     injector's OpenBao credential).
+  1. Copy $RT_STATE/cell-host/ to the host (the hub's and OpenBao's CAs and
+     their addresses; no credential: the cell's injector reads a claim's
+     secrets with the token the hub mints for that claim).
   2. As the org owner: Kody Runtime > Settings > Cells > Create registration
      token (valid 15 minutes, once).
   3. sudo scripts/runtime/cell-host.sh install --bundle <copied dir> --token-file <file>

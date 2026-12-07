@@ -165,6 +165,12 @@ services:
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/hub.key:/runtime/pki/hub.key:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/worker-ca.pem:/runtime/pki/worker-ca.pem:ro
       - ${KODUS_RUNTIME_STATE:-./runtime/state}/pki/pg-ca.pem:/runtime/pki/pg-ca.pem:ro
+      # The hub's OpenBao AppRole (hub.env RUNTIME_OPENBAO_*): it mints each
+      # claim's token, which reads that claim's org secrets and nothing else;
+      # no cell holds an OpenBao credential of its own.
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/ca.pem:/runtime/openbao/ca.pem:ro
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/server/hub-role-id:/runtime/openbao/hub-role-id:ro
+      - ${KODUS_RUNTIME_STATE:-./runtime/state}/openbao/server/hub-secret-id:/runtime/openbao/hub-secret-id:ro
     ports:
       # Cells dial wss://<RUNTIME_HUB_HOST>:3410/cells and register on
       # https://<RUNTIME_HUB_HOST>:3410/cells/register (mTLS after enrollment).

@@ -109,7 +109,7 @@ t "threat: a state file no container mounts is readable beyond root" sh -c '
     [ "$shared" = "$(printf "%s\n" "$1" | sort)" ] || { printf "group-readable:\n%s\nexpected:\n%s\n" "$shared" "$1"; exit 1; }
     [ -z "$(cd runtime/state && find . -type f ! -perm -040 ! -perm 600)" ]' _ "$(expected_shared)"
 t "  ... the worker CA key, OpenBao's CA key, secrets.env and the cell-host bundle are root's only" sh -c '
-    for f in pki/worker-ca.key openbao/openbao-ca.key openbao/tls.key secrets.env settings.env init.env hub.env cell-host/injector-secret-id; do
+    for f in pki/worker-ca.key openbao/openbao-ca.key openbao/tls.key secrets.env settings.env init.env hub.env cell-host/cell-host.conf; do
         [ "$(ls -n "runtime/state/$f" | cut -c1-10)" = "-rw-------" ] || { echo "$f"; ls -n "runtime/state/$f"; exit 1; }
     done'
 t "  ... directories are 0700, the two OpenBao mounts 0750" sh -c '
@@ -198,6 +198,62 @@ t "threat: runtime-init gets every secret of .env (env_file: .env)" sh -c '
     jq -e "[.services[\"runtime-init\"].environment | keys[] | select(test(\"^(API_PG_DB_(HOST|PORT|USERNAME|PASSWORD|DATABASE)|RUNTIME_INIT_[A-Z_]+|RUNTIME_(PG|READER_PG|SECRETS_READER_PG|OPENBAO_PG)_PASSWORD)$\") | not)] == []" "$1/config.json" >/dev/null &&
     jq -e ".services[\"runtime-init\"].environment | has(\"API_PG_DB_PASSWORD\") and has(\"API_PG_DB_HOST\")" "$1/config.json" >/dev/null' _ "$TMP"
 
+# --- OpenBao: no standing identity reads org secrets; the hub mints a token per claim
+# (kodus-ai docker/openbao/config/initialize.hcl, docs/runtime/sandbox.md "Secrets: OpenBao")
+wildcard_reads() { # no policy, vendored or generated, reads any org's or environment's path (a + org segment)
+    local f bad=0
+    for f in runtime/openbao/policies/*.hcl runtime/state/openbao/policies/*.hcl; do
+        awk '/^path / { p = $2 } /capabilities/ && /"read"/ && p ~ /(orgs|runtime)\/\+/ { print FILENAME ": " p; bad = 1 } END { exit bad }' "$f" || bad=1
+    done
+    return "$bad"
+}
+init_inputs() { # every file initialize.hcl reads is generated
+    local f
+    for f in $(grep -v '^ *#' runtime/openbao/config/initialize.hcl | grep -o '/openbao/secrets/[a-z-]*' | sort -u); do
+        [ -s "runtime/state/openbao/server/${f#/openbao/secrets/}" ] || { echo "initialize.hcl reads $f: not generated"; return 1; }
+    done
+    for f in $(grep -v '^ *#' runtime/openbao/config/initialize.hcl | grep -o '/openbao/policies/[a-z-]*\.hcl' | sort -u); do
+        [ -s "runtime/state/openbao/policies/${f#/openbao/policies/}" ] || { echo "initialize.hcl reads $f: not generated"; return 1; }
+    done
+}
+install_check --hub-host runtime.example.internal --evidence-url https://runtime-evidence.example.internal >"$TMP/install.log" 2>&1 || cat "$TMP/install.log"
+./scripts/runtime/compose.sh config --format json >"$TMP/config.json" 2>/dev/null
+t "threat: an OpenBao policy reads every org's (or environment's) secrets (a + path)" wildcard_reads
+t "threat: every cell host holds one AppRole that reads every org's secrets (bundle)" sh -c '
+    ! ls runtime/state/cell-host | grep -E "role-id|secret-id" &&
+    [ ! -e runtime/state/openbao/server/injector-role-id ] && [ ! -e runtime/state/openbao/server/injector-secret-id ]'
+t "threat: the hub has no OpenBao AppRole, so cells get no per-claim token" sh -c '
+    for k in RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200 RUNTIME_OPENBAO_MOUNT=runtime-kv RUNTIME_OPENBAO_CA_FILE=/runtime/openbao/ca.pem \
+        RUNTIME_OPENBAO_ROLE_ID_FILE=/runtime/openbao/hub-role-id RUNTIME_OPENBAO_SECRET_ID_FILE=/runtime/openbao/hub-secret-id; do
+        grep -qx "$k" runtime/state/hub.env || { echo "hub.env: no $k"; exit 1; }
+    done
+    jq -e "[.services[\"runtime-hub\"].volumes[] | select(.target | startswith(\"/runtime/openbao/\")) | [.target, .read_only, (.source | sub(\".*/runtime/state/\"; \"\"))]] | sort ==
+        [[\"/runtime/openbao/ca.pem\",true,\"openbao/ca.pem\"],[\"/runtime/openbao/hub-role-id\",true,\"openbao/server/hub-role-id\"],[\"/runtime/openbao/hub-secret-id\",true,\"openbao/server/hub-secret-id\"]]" "$1/config.json"' _ "$TMP"
+t "threat: self-init makes no admin AppRole, so a leaked secret id can never be rotated or revoked" sh -c '
+    for f in api-role-id api-secret-id hub-role-id hub-secret-id admin-role-id admin-secret-id; do
+        p=runtime/state/openbao/server/$f; [ -s "$p" ] || { echo "$f missing"; exit 1; }
+        [ "$(tail -c1 "$p" | od -An -c | tr -d " ")" != "\n" ] || { echo "$f ends with a newline (self-init reads it as is)"; exit 1; }
+    done'
+t "  ... every file initialize.hcl reads is generated" init_inputs
+t "threat: a service other than OpenBao mounts the admin AppRole's secret id" \
+    jq -e '[.services | to_entries[] | select(.key != "runtime-openbao") | .value.volumes // [] | .[] | select((.source // "") | test("admin-|openbao/server$"))] == []' "$TMP/config.json"
+t "threat: the admin secret id stays online next to OpenBao, and nobody says so" says "admin-secret-id" cat "$TMP/install.log"
+t "threat: claims fail environment_binding_unavailable (the API cannot write environment credentials)" \
+    grep -qx 'path "runtime-kv/data/runtime/+/+/+" {' runtime/state/openbao/policies/kodus-runtime-api.hcl
+t "threat: --injector-org gives cells a standing AppRole on an org's secrets" fails_with "per-claim token" \
+    gen_at io1 --evidence-url https://runtime-evidence.example.internal --injector-org org-1
+mkdir -p "$TMP/old-model/openbao/server" && printf rid >"$TMP/old-model/openbao/server/injector-role-id"
+t "threat: an OpenBao made with the shared injector AppRole half-works after an upgrade" fails_with "kodus_openbao" \
+    gen_at old-model --evidence-url https://runtime-evidence.example.internal
+t "threat: an upgrade leaves an existing OpenBao on the old policies (initialize.hcl runs on empty storage only)" \
+    fails_with "--openbao-admin-secret-id" ./scripts/runtime/upgrade.sh --release unreleased --no-backup
+t "  ... and the upgrade re-applies them with openbao-admin.sh apply" sh -c '
+    grep -n "openbao-admin.sh\" apply" scripts/runtime/install.sh >/dev/null && grep -n -- "--openbao-admin-secret-id" scripts/runtime/upgrade.sh >/dev/null &&
+    [ -x scripts/runtime/openbao-admin.sh ]'
+t "threat: the installer vendors the shared injector policy kodus-ai removed" sh -c '
+    ! grep -n "kodus-runtime-injector" scripts/runtime/sync-from-kodus-ai.sh && [ ! -e runtime/openbao/policies/kodus-runtime-injector.hcl ] &&
+    for p in api hub admin claim-org claim-environment; do grep -q "docker/openbao/policies/kodus-runtime-$p.hcl" scripts/runtime/sync-from-kodus-ai.sh || { echo "$p not synced"; exit 1; }; done'
+
 # --- db-init.sh: passwords through psql's environment, never its argv ---------
 mkdir -p "$TMP/stubbin"
 cat >"$TMP/stubbin/psql" <<EOF
@@ -229,7 +285,7 @@ chmod 755 "$TMP/dockerstub/docker"
 mkdir -p "$TMP/keys"
 tm env PATH="$TMP/dockerstub:$PATH" ./scripts/runtime/backup.sh --out "$TMP/bko" --unseal-key-out "$TMP/keys/unseal.key" >"$TMP/backup.log" 2>&1 ||
     { echo "backup.sh failed:"; cat "$TMP/backup.log"; }
-SECRET_IDS="openbao/server/api-secret-id openbao/server/injector-secret-id cell-host/injector-secret-id"
+SECRET_IDS="openbao/server/api-secret-id openbao/server/hub-secret-id openbao/server/admin-secret-id"
 t "threat: the state archive next to the vault dump holds the AppRole secret-ids and pgpass" sh -c '
     list=$(tar -tzf "$0/bko/runtime-state.tar.gz") || exit 1
     for f in $1 openbao/server/pgpass openbao/server/unseal.key; do
@@ -249,6 +305,13 @@ mv "$TMP/keys/unseal.key.credentials.tar.gz" "$TMP/credentials.keep" 2>/dev/null
 t "  ... and refuses to restore without them" fails_with "credentials" \
     env KODUS_RUNTIME_TEST_MODE=1 KODUS_RUNTIME_STATE="$TMP/rs-nocred" PATH="$TMP/dockerstub:$PATH" ./scripts/runtime/restore.sh --from "$TMP/bko" --unseal-key "$TMP/keys/unseal.key"
 mv "$TMP/credentials.keep" "$TMP/keys/unseal.key.credentials.tar.gz" 2>/dev/null || true
+# After the first start the operator keeps the admin secret id offline, next to the unseal key.
+mv runtime/state/openbao/server/admin-secret-id "$TMP/admin-secret-id.offline" 2>/dev/null || true
+t "  ... a backup once the admin secret id is offline keeps the other secret ids" sh -c '
+    KODUS_RUNTIME_TEST_MODE=1 PATH="$0/dockerstub:$PATH" ./scripts/runtime/backup.sh --out "$0/bko2" --unseal-key-out "$0/keys2/unseal.key" >/dev/null 2>&1 || exit 1
+    list=$(tar -tzf "$0/keys2/unseal.key.credentials.tar.gz") || exit 1
+    printf "%s\n" "$list" | grep -E "(^|/)openbao/server/hub-secret-id\$" >/dev/null && ! printf "%s\n" "$list" | grep -E "admin-secret-id" >/dev/null' "$TMP"
+mv "$TMP/admin-secret-id.offline" runtime/state/openbao/server/admin-secret-id 2>/dev/null || true
 
 # --- Postgres TLS: verify-full to an external Postgres, off only for the bundled one
 regen >/dev/null 2>&1

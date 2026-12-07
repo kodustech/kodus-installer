@@ -111,6 +111,18 @@ rt_state_guard() {
     fi
 }
 
+# rt_openbao_model_guard: refuses a runtime/state whose OpenBao was made with
+# the shared injector AppRole (it read every org's secrets) and no admin
+# AppRole. Self-initialization revoked its root token and made no recovery
+# key, so no identity can change its policies or remove that AppRole: nothing
+# migrates it in place (kodus-ai scripts/runtime/openbao-claim-tokens-migrate.sh).
+rt_openbao_model_guard() {
+    local ob="$RT_STATE/openbao/server"
+    if [ -e "$ob/injector-role-id" ] && [ ! -e "$ob/admin-role-id" ]; then
+        rt_die "this install's OpenBao was made with the shared injector AppRole (it reads every organization's secrets) and has no admin AppRole, so nothing can change it in place. Re-create it: stop the Runtime (scripts/runtime/compose.sh stop runtime-openbao), drop the database kodus_openbao (its org secrets are lost: the organizations enter them again), remove $ob/injector-* and $ob/api-*, then run scripts/runtime/install.sh (docs/runtime.md, OpenBao)"
+    fi
+}
+
 # rt_write FILE: stdin into FILE atomically (a temporary file in the same
 # directory, then a rename), 0600. Refuses a symbolic link or anything but a
 # regular file at FILE: never writes through one.

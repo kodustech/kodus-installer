@@ -28,7 +28,9 @@
 #
 # install options:
 #   --bundle DIR        runtime/state/cell-host/ of the control plane (hub CA,
-#                       OpenBao CA and the injector's AppRole, addresses)
+#                       OpenBao CA, addresses; no OpenBao credential: the
+#                       injector reads a claim's secrets with the token the hub
+#                       mints for that claim)
 #   --token-file FILE   the registration token (Kody Runtime > Settings > Cells);
 #                       or KODUS_CELL_REGISTRATION_TOKEN. Not needed when the
 #                       cell is already registered.
@@ -889,9 +891,12 @@ write_local_pki() { # write_local_pki [rotate]
     rm -f "$ETC/trust.pem"
     if [ -n "$BUNDLE" ] && [ -n "$OPENBAO_ADDR" ]; then
         cp "$BUNDLE/openbao-ca.pem" "$ETC/injector/openbao-ca.pem"
-        cp "$BUNDLE/injector-role-id" "$ETC/injector/openbao-injector-role-id"
-        cp "$BUNDLE/injector-secret-id" "$ETC/injector/openbao-injector-secret-id"
     fi
+    # No OpenBao identity on the host: the injector reads a claim's secrets
+    # with the token the hub mints for that claim (kodus-ai
+    # apps/runtime-cell/cmd/injector/secrets.go). The shared AppRole an
+    # earlier install copied here read every organization's secrets.
+    rm -f "$ETC/injector/openbao-injector-role-id" "$ETC/injector/openbao-injector-secret-id"
     find "$ETC" -type f -name '*.key*' -exec chmod 600 {} +
     find "$ETC/injector" -type f -name 'openbao-*' -exec chmod 600 {} +
 }
@@ -953,7 +958,7 @@ observer:
   key: $ETC_R/observer-client-key.pem
 EOF
     if [ -n "$OPENBAO_ADDR" ]; then
-        injector_args="-openbao-addr $OPENBAO_ADDR -openbao-ca /etc/kodus/injector/openbao-ca.pem -openbao-role-id-file /etc/kodus/injector/openbao-injector-role-id -openbao-secret-id-file /etc/kodus/injector/openbao-injector-secret-id"
+        injector_args="-openbao-addr $OPENBAO_ADDR -openbao-ca /etc/kodus/injector/openbao-ca.pem"
     fi
     if [ -z "$SANDBOX_IMAGE" ] && [ -n "$SANDBOX_MEMORY_MB$SANDBOX_CPUS" ]; then
         rt_warn "--sandbox-memory-mb/--sandbox-cpus are kept but not used: this release has no sandbox image"

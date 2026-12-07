@@ -11,10 +11,13 @@
 #   <unseal-key-out>            OpenBao's unseal key, written apart on purpose:
 #                               with it the vault dump opens, without it it never
 #                               does. Keep it where the dumps are not.
-#   <unseal-key-out>.credentials.tar.gz  the AppRole secret-ids (API and
-#                               injector), apart with the unseal key: they log
-#                               in to the vault. The pgpass is not saved:
-#                               install.sh writes it again from secrets.env.
+#   <unseal-key-out>.credentials.tar.gz  the AppRole secret-ids (api, hub,
+#                               and admin while it is still in runtime/state),
+#                               apart with the unseal key: they log in to the
+#                               vault. The pgpass is not saved: install.sh
+#                               writes it again from secrets.env. The admin
+#                               secret id normally lives offline already, next
+#                               to the unseal key: keep it there.
 # The product database (and its runtime_secrets metadata) is the product's own
 # backup; the evidence volume (30 days of screenshots and logs) is not saved
 # unless --with-evidence.
@@ -30,7 +33,7 @@ while [ $# -gt 0 ]; do
         --out) OUT=${2:?}; shift 2 ;;
         --unseal-key-out) KEY_OUT=${2:?}; shift 2 ;;
         --with-evidence) EVIDENCE=1; shift ;;
-        -h | --help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) rt_die "unknown argument $1" ;;
     esac
 done
@@ -50,13 +53,18 @@ for db in kodus_runtime kodus_openbao; do
     RUNTIME_INIT_MODE=dump RUNTIME_INIT_DB=$db rt_compose run --rm -T -e RUNTIME_INIT_DB="$db" runtime-init >"$OUT/$db.dump"
     [ -s "$OUT/$db.dump" ] || rt_die "the dump of $db is empty"
 done
+SECRET_IDS="./openbao/server/api-secret-id ./openbao/server/hub-secret-id ./openbao/server/admin-secret-id"
+excludes=() creds=()
+for f in $SECRET_IDS; do
+    excludes+=(--exclude "$f")
+    [ ! -e "$RT_STATE/$f" ] || creds+=("$f")
+done
 tar -C "$RT_STATE" --exclude ./openbao/server/unseal.key --exclude ./openbao/server/pgpass \
-    --exclude ./openbao/server/api-secret-id --exclude ./openbao/server/injector-secret-id \
-    --exclude ./cell-host/injector-secret-id -czf "$OUT/runtime-state.tar.gz" .
+    "${excludes[@]}" -czf "$OUT/runtime-state.tar.gz" .
 rt_copy "$RT_STATE/openbao/server/unseal.key" "$KEY_OUT"
 CRED_OUT="$KEY_OUT.credentials.tar.gz"
-tar -C "$RT_STATE" -czf - ./openbao/server/api-secret-id ./openbao/server/injector-secret-id ./cell-host/injector-secret-id |
-    rt_write "$CRED_OUT"
+[ ${#creds[@]} -gt 0 ] || rt_die "no AppRole secret id in $RT_STATE/openbao/server: nothing could log in to the vault after a restore"
+tar -C "$RT_STATE" -czf - "${creds[@]}" | rt_write "$CRED_OUT"
 if [ "$EVIDENCE" = 1 ]; then
     rt_info "Archiving the evidence volume..."
     docker run --rm -v kodus-runtime-evidence:/e:ro "$(rt_image any holder)" tar -C /e -czf - . >"$OUT/runtime-evidence.tar.gz"

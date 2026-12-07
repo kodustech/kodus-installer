@@ -52,7 +52,7 @@ check_archive "$FROM/runtime-state.tar.gz"
 [ -n "$CRED" ] || CRED="$KEY.credentials.tar.gz"
 if [ -f "$CRED" ]; then
     check_archive "$CRED"
-    bad=$(tar -tzf "$CRED" | sed 's|^\./||' | grep -vxE '|openbao/?|openbao/server/?|cell-host/?|openbao/server/(api|injector)-secret-id|cell-host/injector-secret-id' | head -n1 || true)
+    bad=$(tar -tzf "$CRED" | sed 's|^\./||' | grep -vxE '|openbao/?|openbao/server/?|openbao/server/(api|hub|admin)-secret-id' | head -n1 || true)
     [ -z "$bad" ] || rt_die "$CRED holds $bad: it only ever holds the AppRole secret-ids"
 elif tar -tzf "$FROM/runtime-state.tar.gz" | grep -E '(^|/)openbao/server/api-secret-id$' >/dev/null; then
     CRED=''

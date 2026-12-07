@@ -123,6 +123,18 @@ before=$(openssl dgst -sha256 -r runtime/state/openbao/server/unseal.key runtime
 ./scripts/runtime/generate.sh >/dev/null
 after=$(openssl dgst -sha256 -r runtime/state/openbao/server/unseal.key runtime/state/secrets.env runtime/state/pki/ca.key)
 t "re-running generate keeps the unseal key, secrets and CA" test "$before" = "$after"
+# After OpenBao's first start the admin secret id moves offline; a re-run must
+# not make one OpenBao never registered.
+mv runtime/state/openbao/server/admin-secret-id "$TMP/admin-secret-id.offline"
+./scripts/runtime/generate.sh >"$TMP/gen.log" 2>&1
+t "re-running generate after the admin secret id went offline makes no new one" sh -c '
+    [ ! -e runtime/state/openbao/server/admin-secret-id ] && [ -s runtime/state/openbao/server/admin-role-id ] && ! grep -q admin-secret-id "$1"' _ "$TMP/gen.log"
+mv "$TMP/admin-secret-id.offline" runtime/state/openbao/server/admin-secret-id
+./scripts/runtime/generate.sh --hub-proxy-protocol-from 10.0.0.0/8,192.0.2.7 >/dev/null
+t "--hub-proxy-protocol-from reaches the hub, kept across runs" sh -c '
+    ./scripts/runtime/generate.sh >/dev/null && grep -qx "RUNTIME_HUB_PROXY_PROTOCOL_FROM=10.0.0.0/8,192.0.2.7" runtime/state/hub.env'
+t "  ... refuses what is not an address or a CIDR" sh -c '! ./scripts/runtime/generate.sh --hub-proxy-protocol-from "10.0.0.1 evil" >/dev/null 2>&1'
+t "  ... none clears it" sh -c './scripts/runtime/generate.sh --hub-proxy-protocol-from none >/dev/null && grep -qx "RUNTIME_HUB_PROXY_PROTOCOL_FROM=" runtime/state/hub.env'
 t "hub certificate names the hub host" sh -c 'openssl x509 -in runtime/state/pki/hub.pem -noout -ext subjectAltName | grep -q "DNS:runtime.example.internal"'
 t "hub certificate chains to the Runtime CA" openssl verify -CAfile runtime/state/pki/ca.pem runtime/state/pki/hub.pem
 t "OpenBao certificate names the cell-facing address" sh -c 'openssl x509 -in runtime/state/openbao/tls.pem -noout -ext subjectAltName | grep -q "IP Address:10.20.30.40"'
@@ -157,7 +169,8 @@ t "install.sh --skip-license-check goes on" lic --skip-license-check
 rm -rf runtime/state && mv "$TMP/state.licensed" runtime/state
 t "compose.sh up refuses without a Teams or Enterprise key" fails_with "not licensed for Kody Runtime" ./scripts/runtime/compose.sh up -d --no-start
 t "compose.sh config is not gated" ./scripts/runtime/compose.sh config -q
-t "upgrade.sh refuses before stopping anything" fails_with "not licensed for Kody Runtime" ./scripts/runtime/upgrade.sh --release unreleased --no-backup
+printf synthetic-admin-secret-id >"$TMP/admin-secret-id"
+t "upgrade.sh refuses before stopping anything" fails_with "not licensed for Kody Runtime" ./scripts/runtime/upgrade.sh --release unreleased --no-backup --openbao-admin-secret-id "$TMP/admin-secret-id"
 set_key "$KEY_RUNTIME"
 t "a granting key: install.sh names it, never prints it" sh -c 'out=$(./scripts/runtime/install.sh --check --release unreleased 2>&1) && printf "%s" "$out" | grep -q "License: KODUS_LICENSE_KEY in .env runs Kody Runtime (plan enterprise, expires 2100-01-01)" && ! printf "%s" "$out" | grep -qF "$1"' _ "$KEY_RUNTIME"
 
@@ -181,7 +194,7 @@ cp "$TMP/env.keep" .env
 # A release whose hub no cell release fits: refused before the worker stops.
 printf 'unreleased\t1\tunreleased\t1\tgvisor\tnote\n9.9.9\t2\tunreleased\t1\tgvisor\tnote\n' >"$TMP/compat.tsv"
 t "upgrade.sh refuses a release no cell fits, before stopping anything" fails_with "no cell release in runtime/compatibility.tsv speaks the protocol of the hub of 9.9.9" \
-    env KODUS_RUNTIME_COMPAT_FILE="$TMP/compat.tsv" ./scripts/runtime/upgrade.sh --release 9.9.9 --no-backup
+    env KODUS_RUNTIME_COMPAT_FILE="$TMP/compat.tsv" ./scripts/runtime/upgrade.sh --release 9.9.9 --no-backup --openbao-admin-secret-id "$TMP/admin-secret-id"
 
 # Finding: install.sh (and upgrade.sh through it) recreated the product's API
 # and worker on every run, cutting Kodus off for its users on a re-run that

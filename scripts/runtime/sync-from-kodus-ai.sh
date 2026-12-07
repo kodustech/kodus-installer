@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copies the Runtime files the installer vendors from a kodus-ai checkout:
-# OpenBao's config and policies, the Runtime's grant scripts and the cell
-# host's reaper units, each with a header naming the commit. --check only
+# OpenBao's config, policies and break-glass script (openbao-admin.sh), the
+# Runtime's grant scripts and the cell host's systemd units, each with a
+# header naming the commit (after the #! line of a script). --check only
 # reports drift (exit 1); a file missing upstream counts as drift.
 #
 # Usage: scripts/runtime/sync-from-kodus-ai.sh --from <kodus-ai checkout> [--check]
@@ -26,12 +27,27 @@ BRANCH=$(git -C "$FROM" rev-parse --abbrev-ref HEAD)
 MAP="docker/openbao/config/openbao.hcl runtime/openbao/config/openbao.hcl #
 docker/openbao/config/initialize.hcl runtime/openbao/config/initialize.hcl #
 docker/openbao/policies/kodus-runtime-api.hcl runtime/openbao/policies/kodus-runtime-api.hcl #
-docker/openbao/policies/kodus-runtime-injector.hcl runtime/openbao/policies/kodus-runtime-injector.hcl #
+docker/openbao/policies/kodus-runtime-hub.hcl runtime/openbao/policies/kodus-runtime-hub.hcl #
+docker/openbao/policies/kodus-runtime-admin.hcl runtime/openbao/policies/kodus-runtime-admin.hcl #
+docker/openbao/policies/kodus-runtime-claim-org.hcl runtime/openbao/policies/kodus-runtime-claim-org.hcl #
+docker/openbao/policies/kodus-runtime-claim-environment.hcl runtime/openbao/policies/kodus-runtime-claim-environment.hcl #
 docker/openbao/create-database.sql runtime/sql/openbao-database.sql --
 scripts/runtime/runtime-reader-grants.sql runtime/sql/runtime-reader-grants.sql --
 scripts/runtime/runtime-secrets-reader-grants.sql runtime/sql/runtime-secrets-reader-grants.sql --
+scripts/runtime/openbao-admin.sh scripts/runtime/openbao-admin.sh #
+scripts/runtime/openbao-claim-tokens-migrate.sh scripts/runtime/openbao-claim-tokens-migrate.sh #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell.service runtime/cell/systemd/kodus-cell.service #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell-egress.service runtime/cell/systemd/kodus-cell-egress.service #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell-injector.service runtime/cell/systemd/kodus-cell-injector.service #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell.target runtime/cell/systemd/kodus-cell.target #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell.slice runtime/cell/systemd/kodus-cell.slice #
 apps/runtime-cell/deploy/docker-gvisor/kodus-cell-reaper.service runtime/cell/systemd/kodus-cell-reaper.service #
 apps/runtime-cell/deploy/docker-gvisor/kodus-cell-reaper.timer runtime/cell/systemd/kodus-cell-reaper.timer #"
+
+# without_header FILE: FILE without the two lines this script adds.
+without_header() {
+    grep -v -E -e '^(#|--) Vendored from kodustech/kodus-ai@' -e '^(#|--) Re-sync with scripts/runtime/sync-from-kodus-ai.sh' "$1" || true
+}
 
 drift=0
 while read -r src dest c; do
@@ -42,20 +58,22 @@ while read -r src dest c; do
     fi
     tmp=$(mktemp)
     {
+        # A script keeps its #! line first; the header goes right after it.
+        if head -n1 "$FROM/$src" | grep '^#!' >/dev/null; then head -n1 "$FROM/$src"; fi
         printf '%s Vendored from kodustech/kodus-ai@%s (%s) %s.\n' "$c" "$SHA" "$BRANCH" "$src"
         printf '%s Re-sync with scripts/runtime/sync-from-kodus-ai.sh; do not edit by hand.\n' "$c"
-        cat "$FROM/$src"
+        if head -n1 "$FROM/$src" | grep '^#!' >/dev/null; then tail -n +2 "$FROM/$src"; else cat "$FROM/$src"; fi
     } >"$tmp"
     if [ "$CHECK" = 1 ]; then
         # Compare the content, not the header's commit.
-        if ! diff -q <(tail -n +3 "$tmp") <(tail -n +3 "$RT_ROOT/$dest") >/dev/null; then
+        if [ ! -f "$RT_ROOT/$dest" ] || ! diff -q <(without_header "$tmp") <(without_header "$RT_ROOT/$dest") >/dev/null; then
             rt_warn "$dest differs from kodus-ai $src"
             drift=1
         fi
         rm -f "$tmp"
     else
         # mktemp makes it 0600: OpenBao (uid 1000) and runtime-init read these.
-        chmod 0644 "$tmp"
+        case "$dest" in *.sh) chmod 0755 "$tmp" ;; *) chmod 0644 "$tmp" ;; esac
         mv "$tmp" "$RT_ROOT/$dest"
         rt_info "synced $dest"
     fi
