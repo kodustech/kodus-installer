@@ -79,13 +79,13 @@ Charts live in [`charts/`](charts/README.md).
 
 ```bash
 # Kubernetes (bundled data stores — one command, no operators, no clone):
-helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.2.0 \
+helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.4.1 \
   -n kodus --create-namespace   # + hosts — see charts/README.md
 ```
 
 The chart is signed; every release can be verified before you install it
 ([how](charts/README.md#verifying-what-youre-about-to-install)). The chart version
-fixes the Kodus release — `0.2.0` installs `2.1.27` — so `helm rollback` and
+fixes the Kodus release — `0.4.1` installs `2.2.13` — so `helm rollback` and
 `helm upgrade` mean something.
 
 > Landing here from the **GitHub package page**? Ignore its `docker pull` snippet.
@@ -126,7 +126,7 @@ Full product docs live at **[docs.kodus.io](https://docs.kodus.io)** (LLM-friend
 index: [llms.txt](https://docs.kodus.io/llms.txt)). Most useful for self-hosting:
 
 - **Architecture** — [services, networks & data flow](https://docs.kodus.io/how_to_deploy/en/kodus_architecture)
-- **Deploy** — [Production / VM](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/generic_vm) · [Local quickstart](https://docs.kodus.io/how_to_deploy/en/local_quickstart/orchestrator) · in this repo: [Docker Compose](docs/compose.md) · [Kubernetes / OpenShift](charts/README.md) · [Kody Runtime (preview)](docs/runtime.md)
+- **Deploy** — [Production / VM](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/generic_vm) · [Local quickstart](https://docs.kodus.io/how_to_deploy/en/local_quickstart/orchestrator) · in this repo: [Docker Compose](docs/compose.md) · [Coolify](coolify/README.md) · [Kubernetes / OpenShift](charts/README.md) · [Kody Runtime (preview)](docs/runtime.md)
 - **Operations** — [Updating](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/updating) · [Reverse proxy](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/reverse_proxy) · [Troubleshooting](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/troubleshooting) · [MCP manager](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/mcp_manager) · [Analytics worker](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/analytics_worker)
 - **Git providers** — [GitHub App](https://docs.kodus.io/how_to_deploy/en/platforms/github/github_app) · [GitHub webhook](https://docs.kodus.io/how_to_deploy/en/platforms/github/github_webhook) · [GitLab](https://docs.kodus.io/how_to_deploy/en/platforms/gitlab/gitlab_webhook) · [Bitbucket](https://docs.kodus.io/how_to_deploy/en/platforms/bitbucket/bitbucket_webhook) · [Azure DevOps](https://docs.kodus.io/how_to_deploy/en/platforms/azure_devops/azdevops_webhook) · [Forgejo](https://docs.kodus.io/how_to_deploy/en/platforms/forgejo/forgejo_webhook)
 - **LLM keys** — [BYOK (Bring Your Own Key)](https://docs.kodus.io/how_to_use/en/byok)
@@ -160,6 +160,10 @@ then it lists each problem with its impact and fix (`--verbose` for everything):
 - Docker Compose: `./scripts/doctor.sh`
 - Kubernetes / OpenShift: `./scripts/doctor-k8s.sh -n <namespace>`
 
+To send support a redacted bundle (logs, versions, container state, the doctor's
+output; no secret values): `./scripts/collect-diagnostics-compose.sh` on Docker
+Compose, `./scripts/collect-diagnostics.sh -n <namespace>` on Kubernetes.
+
 For `.env` problems specifically, run the schema validator (also invoked by
 doctor): `./scripts/validate-env.sh`. It checks each variable against the upstream
 schema (`.env.example` types + `scripts/schema-vars.sh` required list), flags type
@@ -173,6 +177,7 @@ Common fixes:
 - **Ports already in use:** `3000`, `3001`, `3101`, `3332`, `5432`, `27017`, `5672`, `15672`, `15692`
 - **`.env` missing or invalid:** copy `.env.example` and fill the required vars
 - **RabbitMQ connection errors:** ensure `API_RABBITMQ_URI` matches `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, and vhost `kodus-ai`
+- **Doctor says the message queue is blocking new jobs:** a RabbitMQ resource alarm. The bundled broker needs free disk above 1.2× the machine's RAM; free disk space and it resumes by itself
 - **Database errors:** confirm Postgres / Mongo credentials, then rerun `./scripts/setup-db.sh`
 - **Service crash or boot loop:** check logs with `docker compose logs -f api` (or `worker`, `webhooks`, `rabbitmq`)
 - **Reviews never trigger:** no LLM key set, or the repo webhook can't reach the `webhooks` service — see [Your first review](#your-first-review)

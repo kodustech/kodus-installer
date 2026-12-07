@@ -62,7 +62,7 @@ keys go in the **same** `API_OPEN_AI_API_KEY` slot — Kodus picks the SDK from 
 model id. Not required to boot, but no reviews run without it.
 
 **Version pinning.** `IMAGE_TAG` selects the Kodus version for every app image
-(defaults to `latest` — pin a real tag like `2.1.24` in production).
+(defaults to `latest` — pin a real tag like `2.2.13` in production).
 
 **MongoDB observability.** Docker Compose installations default
 `OBSERVABILITY_MONGO_ENABLED` to `false` because the exporter persists logs and
@@ -80,6 +80,9 @@ MongoDB connection.
   ```bash
   docker compose --profile analytics up -d worker-analytics
   ```
+- **PgBouncer** — behind the `pgbouncer` Compose profile, in transaction mode,
+  in front of the bundled Postgres. See
+  [PostgreSQL behind a pooler](#postgresql-behind-a-pooler-or-an-ha-cluster).
 
 ## Your first review
 
@@ -115,6 +118,49 @@ API_RABBITMQ_URI=amqp://user:pass@your-rabbitmq-host:5672/kodus-ai
 With `false`, `install.sh` doesn't start (or health-check) the corresponding local
 service. The RabbitMQ vhost must be `kodus-ai`, and the URI credentials must match
 `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` when using the bundled broker.
+
+### PostgreSQL behind a pooler or an HA cluster
+
+Kodus works behind PgBouncer in session or transaction mode. Give it two
+endpoints: the pooler for queries, and PostgreSQL itself (the current primary)
+for migrations and the LISTEN connection that carries live events between api
+and worker. Neither works through a transaction-mode pooler.
+
+It needs Kodus 2.2.13 or later in `IMAGE_TAG`: 2.2.12 and earlier
+ignore the direct connection, so migrations, LISTEN and locks would go through
+the pooler. Setting the direct connection also moves Kodus's locks from session
+locks to rows, which containers still on the old settings do not see: run
+`docker compose down` before starting with the new `.env`.
+
+```bash
+API_PG_DB_HOST=your-pgbouncer-host
+API_PG_DB_PORT=6432
+API_PG_DB_DIRECT_HOST=your-postgres-primary   # not the pooler
+API_PG_DB_DIRECT_PORT=5432
+```
+
+PgBouncer must track the two timeouts Kodus sets when it connects, or it
+refuses every connection with `unsupported startup parameter: statement_timeout`:
+
+```ini
+track_extra_parameters = statement_timeout,idle_in_transaction_session_timeout
+```
+
+For an HA cluster, point both hosts at endpoints that always reach the primary
+(a VIP, HAProxy with Patroni health checks). Kodus takes one host per
+connection and does not use read replicas.
+
+To try it with the bundled Postgres, start the `pgbouncer` profile and set
+`API_PG_DB_HOST=db_kodus_pgbouncer`, `API_PG_DB_PORT=5432` and
+`API_PG_DB_DIRECT_HOST=db_kodus_postgres`:
+
+```bash
+COMPOSE_PROFILES=pgbouncer docker compose up -d
+```
+
+`./scripts/doctor.sh` reports the result under `database.locks` and
+`database.listen`. Full reference:
+[PostgreSQL behind a connection pooler](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/postgres_pooler).
 
 ## Updating to a new version
 
@@ -162,16 +208,35 @@ apart from both: back them up with `scripts/runtime/backup.sh`
 ```
 
 `doctor.sh` is the first thing to run when something looks off. Its first line
-is the verdict (`Reviews: NOT RUNNING`, `RUNNING, DEGRADED` or `OK`), followed by
-each problem with what you lose and the one thing to do:
+is the verdict (`Reviews: NOT RUNNING`, `COULD NOT VERIFY`, `RUNNING, DEGRADED` or
+`OK`), followed by each problem with what you lose and the one thing to do:
 
 - ✘ reviews do not run, ! reviews run degraded, ? could not verify,
   i optional feature off, - skipped on purpose by your settings.
+- `COULD NOT VERIFY` means nothing is known to be broken, but the review checks
+  inside the api did not answer (or the api could not tell), so the run cannot
+  say reviews are fine.
+
+It exits 1 for `NOT RUNNING`, 2 for `COULD NOT VERIFY` and 0 otherwise, and it
+can be run from any directory.
 
 Besides the containers and config, it asks the api to check what only the app
 can see: the worker taking jobs, a real call to your model, the Git token and
 webhook on every selected repository, seats, the code graph. It changes nothing
 and prints no secret, so the output can be pasted into a support thread.
+
+When support asks for more, build a support bundle:
+
+```bash
+./scripts/collect-diagnostics-compose.sh   # prints the path of kodus-diagnostics-compose-<stamp>.tar.gz
+```
+
+It is read-only and holds the host and Docker versions, each container's image,
+state and restarts, recent Docker events, the last 500 log lines
+of every service, `.env` key names (never values), `validate-env.sh` and RabbitMQ
+status, and the doctor's output. Every file goes through a redactor that removes
+credentials in URLs, tokens, keys and any secret value from your `.env`; still,
+look inside before you share it.
 
 ## Ports
 
@@ -195,6 +260,7 @@ and prints no secret, so the output can be pasted into a support thread.
 | Docker daemon not running | `docker info` |
 | Port already in use | Free the port or remap it in `.env` (see the table above) |
 | RabbitMQ connection errors | `API_RABBITMQ_URI` must match user/pass and use vhost `kodus-ai` |
+| Doctor: "The message queue is blocking new jobs" (`Error publishing message to RabbitMQ … timeout` in the logs) | A RabbitMQ resource alarm. The bundled broker stops taking jobs while free disk is below 1.2× the machine's RAM, or while it holds more than 40% of it: free disk space (or add RAM) and it resumes by itself |
 | DB errors | Check Postgres/Mongo credentials; Postgres needs the pgvector extension |
 | Service crash / boot loop | `docker compose logs -f api` (or `worker`, `webhooks`, `rabbitmq`) |
 | MongoDB exits with `SERVER-121912` | MongoDB 8.3 does not start on Linux kernels 6.19+. `install.sh` handles this by writing `KODUS_MONGO_IMAGE=docker.io/mongo:8.2.11` to `.env`; if you upgrade with `docker compose` directly, add that line yourself |

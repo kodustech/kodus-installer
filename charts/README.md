@@ -33,7 +33,7 @@ as StatefulSets this chart manages — the equivalent of docker-compose
 `USE_LOCAL_DB=true`. One command, no operators:
 
 ```bash
-helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.2.0 \
+helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.4.1 \
   -n kodus --create-namespace \
   --set global.config.WEB_HOSTNAME_API=api.kodus.example.com \
   --set global.config.NEXTAUTH_URL=https://kodus.example.com \
@@ -57,8 +57,8 @@ cd charts/kodus && helm dependency build && helm install kodus . -n kodus --crea
 ```
 
 Which Kodus release you get is fixed by the chart version: `imageTag` is **pinned**
-and matches `Chart.yaml`'s `appVersion`, so chart `0.2.0` always installs Kodus
-`2.1.27`. It sets the release for **all** services + migrations at once (like
+and matches `Chart.yaml`'s `appVersion`: chart
+`0.4.1` installs `2.2.13`. It sets the release for **all** services + migrations at once (like
 docker-compose `IMAGE_TAG`); `--set imageTag=` moves the whole stack and
 `services.<name>.image.tag` moves one. Auth/crypto secrets are generated
 automatically with the correct format and stay stable across upgrades.
@@ -78,7 +78,7 @@ Three things `latest` costs, all of which pinning buys back:
 | Rollback | `helm rollback` restores values, not image content; `latest` re-resolves to the same new image. |
 
 To run a newer Kodus release than the chart version pins, without waiting for a
-chart release: `--set imageTag=2.1.28`, or `services.<name>.image.digest` to pin by
+chart release: `--set imageTag=<release>`, or `services.<name>.image.digest` to pin by
 SHA. `values-dev.yaml` deliberately keeps `latest` — a throwaway trial wants the
 newest build, and nothing there is rolled back.
 
@@ -87,7 +87,8 @@ newest build, and nothing there is rolled back.
 ```bash
 # upgrade to a new release — the migration Job runs first (a normal Job, recreated
 # per revision — NOT a Helm hook), then the pods roll
-helm upgrade kodus . -n kodus --reuse-values --set imageTag=2.1.28
+# <release> is a tag from https://github.com/kodustech/kodus-ai/releases (selfhosted-<release>)
+helm upgrade kodus . -n kodus --reuse-values --set imageTag=<release>
 ```
 
 Secrets are preserved across the upgrade (no re-login). Roll back pods with
@@ -148,7 +149,6 @@ cd charts/kodus
 helm dependency build
 helm install kodus . -f values.yaml -f values-openshift.yaml \
   -n kodus --create-namespace \
-  --set imageTag=2.1.27 \
   --set route.hosts.web.host=kodus.apps.cluster.example.com \
   --set route.hosts.api.host=kodus-api.apps.cluster.example.com \
   --set route.hosts.webhooks.host=kodus-webhooks.apps.cluster.example.com
@@ -247,11 +247,69 @@ Each store (`postgres`, `mongodb`, `rabbitmq`) has a `mode`:
 Operators for `mode: operator`:
 
 - PostgreSQL → **CloudNativePG** (`postgresql.cnpg.io`). The image **must** ship
-  the `vector` extension — a stock CNPG image does not; set
-  `postgres.operator.image` to a pgvector-enabled CNPG image.
+  the `vector` extension. The standard `ghcr.io/cloudnative-pg/postgresql:16`
+  image does; minimal variants do not. With `networkPolicy.enabled` the chart
+  lets the operator reach each instance's status port (8000) from
+  `postgres.operator.operatorNamespace` (default `cnpg-system`). Set it to
+  where your operator runs: an operator that cannot read instance status
+  cannot fail over.
 - RabbitMQ → **RabbitMQ Cluster Operator** (`rabbitmq.com`). Uses the pre-built
   `kodus-rabbitmq` image (plugin + vhosts baked in).
 - MongoDB → **MongoDB Community Operator** (`mongodbcommunity.mongodb.com`).
+
+### PostgreSQL behind a connection pooler (PgBouncer)
+
+Kodus works behind PgBouncer in session or transaction mode, with two
+connections: queries go through the pooler, while migrations and the LISTEN
+connection (live events between api and worker) go straight to PostgreSQL —
+neither works through a transaction-mode pooler. The chart wires both:
+
+- **`operator` mode** — `postgres.operator.pooler.enabled: true` adds a
+  CloudNativePG `Pooler` (PgBouncer, `transaction` by default) in front of
+  `<release>-postgres-rw`. The app connects to `<release>-postgres-pooler-rw`;
+  migrations and LISTEN keep `<release>-postgres-rw` (`API_PG_DB_DIRECT_HOST`).
+  The chart always sets `track_extra_parameters =
+  statement_timeout,idle_in_transaction_session_timeout`: Kodus sends both
+  when it connects and PgBouncer refuses the connection otherwise.
+  ```yaml
+  postgres:
+    mode: operator
+    operator:
+      image: <cnpg-image-with-pgvector>
+      pooler:
+        enabled: true
+        parameters:
+          max_client_conn: "1000"   # every api/worker/webhooks replica's pool
+          default_pool_size: "40"
+  ```
+- **`external` mode** — point `host`/`port` at your pooler and
+  `directHost`/`directPort` (default 5432) at the PostgreSQL primary. Your
+  PgBouncer needs the same `track_extra_parameters` line. When the pooler
+  exposes the database under another name or user, or TLS differs between
+  the pooler and PostgreSQL, put a full direct connection string in
+  `existingSecret` and name its key in `directUrlKey` instead of `directHost`.
+
+It needs Kodus 2.2.13 or later in every service's image: `imageTag`,
+and any `services.<name>.image.tag` or `image.digest` you set, which win over
+it. 2.2.12 and earlier ignore the direct connection, so migrations, LISTEN and
+locks would go through the pooler. Setting the direct connection also moves
+Kodus's locks from session locks to rows, which pods still on the old settings
+do not see, so stop them for the upgrade that turns the pooler on, and start
+them again after it. The HPA does not scale a Deployment up from 0, and the
+chart leaves `replicas` to it:
+
+```bash
+kubectl -n <ns> scale deploy <release>-api <release>-worker \
+  <release>-worker-analytics <release>-webhooks --replicas=0
+helm upgrade <release> ... -n <ns>
+kubectl -n <ns> scale deploy <release>-api <release>-worker \
+  <release>-worker-analytics <release>-webhooks --replicas=2   # autoscaling.minReplicas
+```
+
+For an HA cluster, both hosts must always reach the current primary (CNPG's
+`-rw`, a VIP, HAProxy with Patroni checks). `./scripts/doctor-k8s.sh` reports
+`database.locks` and `database.listen`. Full reference:
+[PostgreSQL behind a connection pooler](https://docs.kodus.io/how_to_deploy/en/deploy_kodus/postgres_pooler).
 
 ### Reusing datastores you already run
 
@@ -260,7 +318,7 @@ mode. There's a ready-to-edit overlay — `charts/kodus/values-external-example.
 
 ```bash
 helm install kodus . -f values.yaml -f values-external-example.yaml \
-  -n kodus --create-namespace --set imageTag=2.1.27
+  -n kodus --create-namespace
 ```
 
 **Prerequisites on your existing infra** (the bundled images bake these in; a
@@ -297,7 +355,7 @@ point `mongodb.external.uriKey` at it:
 
 ```bash
 kubectl -n kodus create secret generic kodus-mongo \
-  --from-literal=uri='mongodb+srv://kodus:...@cluster0.abcde.mongodb.net/?retryWrites=true&w=majority&authSource=admin'
+  --from-literal=uri='mongodb+srv://<user>:<password>@<cluster-host>/?retryWrites=true&w=majority&authSource=admin'
 ```
 
 ```yaml
@@ -408,8 +466,11 @@ registries. Notes:
 ```
 
 Checks the Helm release, migration Job, workloads, pods, config/secrets (incl.
-that `API_CRYPTO_KEY` is valid hex), PVCs, and the real health endpoints
-(`/health`, `/health/ready`, …).
+that `API_CRYPTO_KEY` is valid hex), PVCs, RabbitMQ resource alarms, and the real
+health endpoints (`/health`, `/health/ready`, …), probed from inside each pod with
+`kubectl exec`. Its first line is the verdict: `Reviews: NOT RUNNING` (exit 1),
+`COULD NOT VERIFY` (exit 2: the review checks inside the api did not answer),
+`RUNNING, DEGRADED` or `OK` (exit 0).
 
 ## Troubleshooting
 
@@ -433,11 +494,11 @@ kubectl get cm -n kodus -l app.kubernetes.io/part-of=kodus \
 ```
 
 ```
-kodus.io/chart-version=0.2.0
-kodus.io/app-version=2.1.27
+kodus.io/chart-version=0.4.1
+kodus.io/app-version=2.2.13
 kodus.io/platform=kubernetes
 kodus.io/datastores=postgres=bundled,mongodb=bundled,rabbitmq=bundled
-kodus.io/services=api=2.1.27,mcp-manager=2.1.27,web=2.1.27,webhooks=2.1.27,worker=2.1.27
+kodus.io/services=api=2.2.13,mcp-manager=2.2.13,web=2.2.13,webhooks=2.2.13,worker=2.2.13
 kodus.io/ingress=ingress
 kodus.io/secrets=chart-generated
 kodus.io/hardening=networkPolicy=true,pdb=true,autoscaling=true
@@ -637,16 +698,24 @@ artifact.
 
 ### Releasing the chart
 
-The chart is published to ghcr.io as an OCI artifact, tag-driven:
+The chart is published to ghcr.io as an OCI artifact. **Merging a bump of
+`version` in `charts/kodus/Chart.yaml` to `main` is the release**:
+`.github/workflows/chart-release.yml` publishes that version, signs it, and tags
+the commit `chart-vX.Y.Z`. Nothing else to run after the merge.
+
+A push to `main` that changes `appVersion` but not `version` fails the workflow
+on purpose: that is a Kodus release Helm users would never receive. A change to
+`Chart.yaml` that moves neither (a comment, an annotation) publishes nothing.
+
+To publish a commit `main` has already moved past, push its tag by hand:
 
 ```bash
-# bump charts/kodus/Chart.yaml version in the same commit
-git tag chart-v0.2.0 && git push origin chart-v0.2.0
+git tag chart-v0.2.0 <sha> && git push origin chart-v0.2.0
 ```
 
-`.github/workflows/chart-release.yml` refuses to publish if the tag and
-`Chart.yaml`'s `version` disagree, if that version is **already in the registry**,
-or if lint, the unit tests or the schema anti-drift check fail — a bad render is
+Either way the workflow refuses to publish if a tag and `Chart.yaml`'s
+`version` disagree, if that version is **already in the registry**, or if lint,
+the unit tests or the schema anti-drift check fail — a bad render is
 recoverable, a bad artifact in a registry is not, since consumers may have pulled
 it before anyone notices.
 
@@ -677,7 +746,7 @@ is a major, and the release notes have to say "uninstall and reinstall" out loud
 Once a version is published, installing no longer needs a git clone:
 
 ```bash
-helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.2.0 \
+helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.4.1 \
   -n kodus --create-namespace
 ```
 
@@ -697,12 +766,12 @@ manifest, a digest cannot.
 
 ```bash
 # was this built by our release workflow, from a tag, in this repo?
-cosign verify ghcr.io/kodustech/charts/kodus:0.2.0 \
+cosign verify ghcr.io/kodustech/charts/kodus:0.4.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/kodustech/kodus-installer/\.github/workflows/chart-release\.yml@'
 
 # which commit, workflow and runner produced it?
-gh attestation verify oci://ghcr.io/kodustech/charts/kodus:0.2.0 \
+gh attestation verify oci://ghcr.io/kodustech/charts/kodus:0.4.1 \
   --repo kodustech/kodus-installer
 ```
 

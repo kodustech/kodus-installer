@@ -106,6 +106,9 @@ jobs:
           sed -i -E "s|^imageTag: .*|imageTag: \"$V\"|" charts/kodus/values.yaml
           sed -i -E "s|^appVersion: .*|appVersion: \"$V\"|" charts/kodus/Chart.yaml
           sed -i -E "s|^version: .*|version: $NEW_CHART|" charts/kodus/Chart.yaml
+          # The docs' copy-paste install commands pin a chart version; keep them on
+          # the one this PR publishes instead of an old release.
+          ./scripts/sync-doc-versions.sh "$NEW_CHART" "$V"
           echo "chart=$NEW_CHART" >> "$GITHUB_OUTPUT"
           echo "chart $OLD_CHART -> $NEW_CHART, app -> $V"
           git diff --stat
@@ -217,10 +220,8 @@ jobs:
             echo "GitHub does not run workflows on a PR opened by \`GITHUB_TOKEN\`, so the checks"
             echo "below will stay empty. The validation happened in [this run]($RUN_URL)."
             echo
-            echo "After merging, publish with:"
-            echo '```bash'
-            echo "git tag chart-v$CHART && git push origin chart-v$CHART"
-            echo '```'
+            echo "Merging publishes chart \`$CHART\` to the registry and tags the commit"
+            echo "\`chart-v$CHART\` (chart-release.yml). Nothing to run by hand."
           } > /tmp/pr-body.md
           gh pr create --base main --head "$BRANCH" \
             --title "chore(chart): Kodus $V (chart $CHART)" \
