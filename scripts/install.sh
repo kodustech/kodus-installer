@@ -74,7 +74,7 @@ if [ -f .env ]; then
                             value="${value%%\'*}"
                             ;;
                         *)
-                            value="${value%%#*}"
+                            value="${value%%[[:space:]]#*}"  # a comment starts at " #", as in compose
                             value="${value%"${value##*[![:space:]]}"}"
                             ;;
                     esac
