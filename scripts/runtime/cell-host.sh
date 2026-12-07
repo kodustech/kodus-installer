@@ -1090,7 +1090,12 @@ register_cell() {
 # The agent has no drain mode: on SIGTERM it releases its claims, and the Runs
 # on them end. So a restart waits until its /metrics counts no claim
 # acquiring, ready or held (cell_claims{state}); new claims can still arrive
-# meanwhile, and the wait starts over on them.
+# meanwhile, and the wait starts over on them. A poll /metrics does not answer
+# counts as unknown, never as zero. Right before the restart, the count is
+# read once more (drain_recheck). Neither the agent nor the hub has an
+# admission pause (the agent handles SIGTERM and SIGINT only), so a claim the
+# hub grants between that last read and the restart still ends with it: a
+# window of the time systemctl takes to stop the agent.
 live_claims() { # the claims live now; fails when /metrics does not answer
     local port
     port=$(rt_env_get "$ETC/cell.env" KODUS_CELL_METRICS_PORT)
@@ -1098,6 +1103,8 @@ live_claims() { # the claims live now; fails when /metrics does not answer
         awk '/^cell_claims[{]/ && /state="(acquiring|ready|held)"/ { n += $NF } END { printf "%d", n }'
 }
 
+DRAIN_POLL_S=$(rt_hook KODUS_CELL_TEST_DRAIN_POLL_S 15)
+DRAINED=0
 drain_claims() {
     local n deadline
     case "$DRAIN_TIMEOUT_MIN" in '' | *[!0-9]*) rt_die "--drain-timeout $DRAIN_TIMEOUT_MIN: whole minutes" ;; esac
@@ -1107,10 +1114,12 @@ drain_claims() {
     fi
     if ! n=$(live_claims); then
         rt_warn "the agent's /metrics does not answer (is the cell running?): restarting without counting its claims"
+        DRAINED=0
         return 0
     fi
     if [ "$FORCE" = 1 ]; then
         [ "$n" = 0 ] || rt_warn "$n claim(s) live on this cell: restarting anyway (--force); their Runs end"
+        DRAINED=0
         return 0
     fi
     deadline=$(($(date +%s) + DRAIN_TIMEOUT_MIN * 60))
@@ -1118,10 +1127,20 @@ drain_claims() {
         [ "$(date +%s)" -lt "$deadline" ] ||
             rt_die "$n claim(s) still live on this cell after ${DRAIN_TIMEOUT_MIN} min: nothing was restarted. Wait for them (cell-host.sh status), or --force to end their Runs now"
         rt_info "$n claim(s) live on this cell; waiting for them to end (up to ${DRAIN_TIMEOUT_MIN} min; --force restarts now)..."
-        sleep 15
-        n=$(live_claims) || n=0
+        sleep "$DRAIN_POLL_S"
+        n=$(live_claims) || n=unknown
     done
     rt_info "No claim live on this cell."
+    DRAINED=1
+}
+
+# drain_recheck: right before the restart, after drain_claims counted zero: a
+# claim that arrived since is waited for again (or refused at the timeout).
+drain_recheck() {
+    [ "$DRAINED" = 1 ] || return 0
+    local n
+    n=$(live_claims) || n=unknown
+    [ "$n" = 0 ] || drain_claims
 }
 
 start_units() {
@@ -1235,6 +1254,7 @@ cmd_upgrade() {
     # The deploy order of the Runtime: injector, egress, then the agent (the
     # agent refuses work until both alert feeds answer).
     run "$SYSTEMCTL" daemon-reload
+    drain_recheck
     run "$SYSTEMCTL" restart kodus-cell.target
     if [ "$DRY_RUN" = 1 ]; then
         rt_ok "Dry run of the upgrade done: nothing on this host changed; what it would write is under $DRY_RUN_STAGE."
@@ -1256,6 +1276,7 @@ cmd_rollback() {
     # its units come back with it.
     apply_release_config "$PREFIX$prev"
     run "$SYSTEMCTL" daemon-reload
+    drain_recheck
     run "$SYSTEMCTL" restart kodus-cell.target
     rt_ok "Cell restarted on $prev."
 }

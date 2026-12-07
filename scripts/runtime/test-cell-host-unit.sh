@@ -727,6 +727,40 @@ test_slice_memory_never_exceeds_the_host_and_nothing_left_refuses() {
     fi
 }
 
+# Finding: drain_claims counted a /metrics poll that failed as zero claims and
+# restarted; and a claim that arrived after the zero was not looked for again.
+metrics_sequence() { # metrics_sequence V...: the agent's /metrics answers V in turn (fail: no answer), the last one after
+    printf '%s\n' "$@" >"$H/metrics.seq"
+    cat >"$H/bin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in */metrics*) ;; *) exit 7 ;; esac
+n=$(cat "$STUB_H/metrics.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$STUB_H/metrics.n"
+v=$(sed -n "${n}p" "$STUB_H/metrics.seq"); [ -n "$v" ] || v=$(tail -n1 "$STUB_H/metrics.seq")
+echo "poll $n $v" >>"$STUB_H/systemctl.log"
+[ "$v" = fail ] && exit 7
+printf 'cell_claims{state="held"} %s\n' "$v"
+EOF
+    chmod 755 "$H/bin/curl"
+}
+test_drain_counts_a_failed_poll_as_unknown_not_zero() {
+    new_host
+    installed
+    : >"$H/systemctl.log"
+    metrics_sequence 1 fail 0
+    KODUS_CELL_TEST_DRAIN_POLL_S=0 upgraded --release r2 --drain-timeout 1 >"$H/out" 2>&1
+    # The restart comes only after a poll that answered zero.
+    sed -n '/restart kodus-cell.target/q;p' "$H/systemctl.log" | grep -x 'poll 3 0' >/dev/null ||
+        { echo "restarted before a poll counted zero:"; cat "$H/systemctl.log"; return 1; }
+}
+test_drain_rechecks_right_before_the_restart() {
+    new_host
+    installed
+    : >"$H/systemctl.log"
+    metrics_sequence 0 1
+    fails_with "1 claim(s) still live on this cell" child upgraded --release r2 --drain-timeout 0
+    hasnt "restart kodus-cell.target" "$H/systemctl.log"
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     # A test removes the host it made; a child step (child) leaves it.
