@@ -92,7 +92,7 @@ case "${RUNTIME_INIT_MODE:-roles}" in
 WITH u AS (UPDATE public.organizations SET release_track = :'track' RETURNING 1) SELECT count(*) FROM u
 SQL
                 )
-            elif printf '%s' "$org" | grep -Eqx '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'; then
+            elif printf '%s' "$org" | grep -Ex '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' >/dev/null; then
                 n=$(psql_q -d "$API_PG_DB_DATABASE" -v org="$org" -v track="$track" -At <<'SQL'
 WITH u AS (UPDATE public.organizations SET release_track = :'track' WHERE uuid = :'org' RETURNING 1) SELECT count(*) FROM u
 SQL
