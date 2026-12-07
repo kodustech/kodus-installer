@@ -46,6 +46,13 @@
 #                       less MemAvailable, plus 1024; kept across upgrades)
 #   --memory-allocatable-mb N  memory the cell may commit to claims, MB
 #                       (default: MemTotal less the reserve)
+#   --slice-memory-max-mb N  MemoryMax of kodus-cell.slice, MB (default: the
+#                       memory the cell may commit)
+#   --slice-cpu-quota PCT    CPUQuota of kodus-cell.slice, percent of one CPU
+#                       (default: 75% of this host's CPUs)
+#   --slice-tasks-max N MAX tasks of kodus-cell.slice (default 4096). The slice
+#                       is installed when the cell release's units ship it;
+#                       all three are kept across upgrades
 #   --gvisor-archive F  gvisor.tar.bz2 already downloaded; still checked
 #                       against runtime/gvisor.tsv
 #   --reinstall-runsc   replace a runsc that is already registered
@@ -78,6 +85,8 @@ UNITS="$PREFIX/etc/systemd/system"
 REAPER_ENV="$PREFIX/etc/kodus/cell-reaper.env"
 LOCAL_BIN="$PREFIX/usr/local/bin"
 UNIT_NAMES="kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer"
+# Units a cell release ships only from some version on: installed when present.
+OPTIONAL_UNIT_NAMES="kodus-cell.slice"
 EGRESS_NAME=kodus-cell-egress
 INJECTOR_NAME=kodus-cell-injector
 # The internal network the egress reaches the injector on, with fixed
@@ -96,6 +105,7 @@ COMMAND=${1:-}
 [ $# -gt 0 ] && shift
 BUNDLE='' TOKEN_FILE='' RELEASE='' CELL_IMAGE_ARG='' CELL_BIN_DIR='' WORKDIR_R='' DEFAULT_WORKDIR=/var/lib/kodus-cell
 EXTRA_CELL_ARGS='' EXTRA_CELL_ARGS_SET=0 MEMORY_RESERVE_MB='' MEMORY_ALLOCATABLE_MB=''
+SLICE_MEMORY_MAX_MB='' SLICE_CPU_QUOTA='' SLICE_TASKS_MAX=''
 EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPUS='' GVISOR_ARCHIVE='' REINSTALL_RUNSC=0
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
@@ -115,6 +125,9 @@ while [ $# -gt 0 ]; do
         --sandbox-cpus) SANDBOX_CPUS=${2:?}; shift 2 ;;
         --memory-reserve-mb) MEMORY_RESERVE_MB=${2:?}; shift 2 ;;
         --memory-allocatable-mb) MEMORY_ALLOCATABLE_MB=${2:?}; shift 2 ;;
+        --slice-memory-max-mb) SLICE_MEMORY_MAX_MB=${2:?}; shift 2 ;;
+        --slice-cpu-quota) SLICE_CPU_QUOTA=${2:?}; shift 2 ;;
+        --slice-tasks-max) SLICE_TASKS_MAX=${2:?}; shift 2 ;;
         --gvisor-archive) GVISOR_ARCHIVE=${2:?}; shift 2 ;;
         --reinstall-runsc) REINSTALL_RUNSC=1; shift ;;
         --min-free-gb) MIN_FREE_GB=${2:?}; shift 2 ;;
@@ -155,6 +168,9 @@ settings_defaults() {
         [ "$EXTRA_CELL_ARGS_SET" = 1 ] || EXTRA_CELL_ARGS=$(rt_env_get "$ETC/cell.env" KODUS_CELL_EXTRA_ARGS)
         [ -n "$MEMORY_RESERVE_MB" ] || MEMORY_RESERVE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_RESERVE_MB)
         [ -n "$MEMORY_ALLOCATABLE_MB" ] || MEMORY_ALLOCATABLE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_ALLOCATABLE_MB)
+        [ -n "$SLICE_MEMORY_MAX_MB" ] || SLICE_MEMORY_MAX_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_MEMORY_MAX_MB)
+        [ -n "$SLICE_CPU_QUOTA" ] || SLICE_CPU_QUOTA=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_CPU_QUOTA)
+        [ -n "$SLICE_TASKS_MAX" ] || SLICE_TASKS_MAX=$(rt_env_get "$ETC/cell.env" KODUS_CELL_SLICE_TASKS_MAX)
     fi
     # The reserve is read once, at install, before the cell holds any memory:
     # what the host's other apps (Kodus itself, on a shared server) use then,
@@ -167,6 +183,18 @@ settings_defaults() {
     fi
     case "$MEMORY_RESERVE_MB" in '' | *[!0-9]*) rt_die "--memory-reserve-mb $MEMORY_RESERVE_MB: a whole number of MB" ;; esac
     case "$MEMORY_ALLOCATABLE_MB" in '' | 0) MEMORY_ALLOCATABLE_MB='' ;; *[!0-9]*) rt_die "--memory-allocatable-mb $MEMORY_ALLOCATABLE_MB: a whole number of MB" ;; esac
+    # kodus-cell.slice: the cell's units together never take more than the
+    # cell may commit, three quarters of the CPUs, or 4096 tasks.
+    if [ -z "$SLICE_MEMORY_MAX_MB" ]; then
+        SLICE_MEMORY_MAX_MB=${MEMORY_ALLOCATABLE_MB:-$(($(meminfo_mb MemTotal) - MEMORY_RESERVE_MB))}
+        [ "$SLICE_MEMORY_MAX_MB" -gt 0 ] || SLICE_MEMORY_MAX_MB=$MIN_CLAIM_MB
+    fi
+    [ -n "$SLICE_CPU_QUOTA" ] || SLICE_CPU_QUOTA=$(($(host_cpus) * 75))
+    SLICE_TASKS_MAX=${SLICE_TASKS_MAX:-4096}
+    local v
+    for v in "--slice-memory-max-mb:$SLICE_MEMORY_MAX_MB" "--slice-cpu-quota:$SLICE_CPU_QUOTA" "--slice-tasks-max:$SLICE_TASKS_MAX"; do
+        case "${v#*:}" in '' | 0 | *[!0-9]*) rt_die "${v%%:*} ${v#*:}: a whole number above 0" ;; esac
+    done
     # cell.env holds them in double quotes, and systemd splits them on spaces.
     case "$EXTRA_CELL_ARGS" in
         *[\"\\\$\`\']* | *$'\n'*) rt_die "--extra-cell-args: no quotes, backslashes, \$ or backticks (flags and values separated by spaces)" ;;
@@ -320,7 +348,7 @@ check_cgroup_v2() { # check_cgroup_v2 required|optional
     elif [ "$1" = required ]; then
         miss "cgroup v2 is required ($CGROUP_FS is $fs): boot with systemd.unified_cgroup_hierarchy=1"
     else
-        warn "cgroup v1 ($CGROUP_FS is $fs): per-claim aggregate limits (-gvisor-claim-limits required) stay off"
+        warn "cgroup v1 ($CGROUP_FS is $fs): the limits of kodus-cell.slice (MemoryMax, CPUQuota, TasksMax) are not all enforced. FIX: boot with systemd.unified_cgroup_hierarchy=1"
     fi
 }
 
@@ -328,6 +356,7 @@ check_cgroup_v2() { # check_cgroup_v2 required|optional
 MEMINFO=/proc/meminfo
 [ "${KODUS_RUNTIME_TEST_MODE:-0}" != 1 ] || MEMINFO=${KODUS_CELL_MEMINFO:-$MEMINFO}
 HOST_RESERVE_MB=1024 MIN_CLAIM_MB=4096
+host_cpus() { getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1; }
 meminfo_mb() {
     [ -r "$MEMINFO" ] || { echo 0; return 0; }
     awk -v k="$1:" '$1 == k { printf "%d", $2 / 1024; found = 1 } END { if (!found) printf "0" }' "$MEMINFO"
@@ -658,12 +687,14 @@ host_docker() { # the docker the units run, by absolute path
 }
 
 # render_unit SRC DEST: a unit as this host runs it. Its placeholders:
-# @DOCKER@ the host's docker; @WORKDIR@ --workdir. A unit that names
+# @DOCKER@ the host's docker; @WORKDIR@ --workdir; @MEMORY_MAX@, @CPU_QUOTA@,
+# @TASKS_MAX@ the limits of kodus-cell.slice. A unit that names
 # /var/lib/kodus-cell itself (before @WORKDIR@) gets --workdir there too. A
 # placeholder this script does not know is refused rather than installed.
 render_unit() {
     local left
     sed -e "s|@DOCKER@|$(host_docker)|g" -e "s|@WORKDIR@|$WORKDIR_R|g" \
+        -e "s|@MEMORY_MAX@|${SLICE_MEMORY_MAX_MB}M|g" -e "s|@CPU_QUOTA@|${SLICE_CPU_QUOTA}%|g" -e "s|@TASKS_MAX@|$SLICE_TASKS_MAX|g" \
         -e "s|$DEFAULT_WORKDIR/|$WORKDIR_R/|g" "$1" >"$2"
     left=$(grep -o '@[A-Z][A-Z_]*@' "$2" | sort -u | tr '\n' ' ' || true)
     if [ -n "$left" ]; then
@@ -718,6 +749,9 @@ KODUS_CELL_WORKDIR=$WORKDIR_R
 KODUS_CELL_EXTRA_ARGS="$EXTRA_CELL_ARGS"
 KODUS_CELL_MEMORY_RESERVE_MB=$MEMORY_RESERVE_MB
 KODUS_CELL_MEMORY_ALLOCATABLE_MB=$MEMORY_ALLOCATABLE_MB
+KODUS_CELL_SLICE_MEMORY_MAX_MB=$SLICE_MEMORY_MAX_MB
+KODUS_CELL_SLICE_CPU_QUOTA=$SLICE_CPU_QUOTA
+KODUS_CELL_SLICE_TASKS_MAX=$SLICE_TASKS_MAX
 KODUS_CELL_EGRESS_ALLOW=$EGRESS_ALLOW
 KODUS_CELL_SANDBOX_POOL=$SANDBOX_POOL
 KODUS_CELL_SANDBOX_MEMORY_MB=$SANDBOX_MEMORY_MB
@@ -748,7 +782,8 @@ EOF
     # Each release keeps the units it ran with too: a rollback puts them back
     # (the egress and the injector take flags an older release does not know).
     mkdir -p "$PREFIX$REL_DIR/systemd"
-    for u in $UNIT_NAMES; do
+    for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
+        [ -f "$RT_DATA/cell/systemd/$u" ] || { rm -f "$UNITS/$u"; continue; }
         render_unit "$RT_DATA/cell/systemd/$u" "$UNITS/$u"
         chmod 644 "$UNITS/$u"
         cp "$UNITS/$u" "$PREFIX$REL_DIR/systemd/$u"
@@ -906,7 +941,7 @@ cmd_rollback() {
     [ -s "$PREFIX$prev/cell.env" ] && cp "$PREFIX$prev/cell.env" "$ETC/cell.env"
     local u
     if [ -d "$PREFIX$prev/systemd" ]; then
-        for u in $UNIT_NAMES; do
+        for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do
             [ -s "$PREFIX$prev/systemd/$u" ] && cp "$PREFIX$prev/systemd/$u" "$UNITS/$u"
         done
         run "$SYSTEMCTL" daemon-reload
@@ -964,7 +999,7 @@ cmd_uninstall() {
         "$DOCKER" network ls -q --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" network rm >/dev/null 2>&1 || true
     fi
     local u
-    for u in $UNIT_NAMES; do run rm -f "$UNITS/$u"; done
+    for u in $UNIT_NAMES $OPTIONAL_UNIT_NAMES; do run rm -f "$UNITS/$u"; done
     run "$SYSTEMCTL" daemon-reload
     if [ "$PURGE" = 1 ]; then
         run rm -rf "$ETC" "$OPT" "$WORKDIR" "$REAPER_ENV"

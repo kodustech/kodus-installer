@@ -135,7 +135,7 @@ it yet.
 | Kernel | 4.14.77 (gVisor's minimum) | 5.10 or later | yes |
 | Docker Engine | 24.0, rootful | 25.0 or later (API 1.44: faster boots and resets) | yes, and rootless is refused |
 | gVisor | `runsc` registered as runtime `runsc` | installed by `cell-host.sh` (release pinned in `runtime/gvisor.tsv`) | yes |
-| cgroup | v1 works | v2 (per-claim aggregate limits) | warning |
+| cgroup | v1 works | v2 (the limits of `kodus-cell.slice` hold) | warning |
 | Disk under `/var/lib/kodus-cell` | 20 GB free | 100 GB on XFS or btrfs (reflink: a PR's build reads the environment's build state through a clone; on ext4 it goes through overlay and most Node builds run twice) | yes |
 | Memory | 4 GB the cell may commit (MemTotal less the reserve) | 16 GB for more than one claim at a time | yes |
 | Tools | `curl`, `openssl`, `tar`, `bzip2`, `sha512sum` | | yes |
@@ -226,6 +226,19 @@ writes `/etc/kodus/cell/cell.yaml` and `cell.env`, and enables these units:
 | `kodus-cell.service` | The agent, on the host as root; bound to the egress (claim networks are joined to that container) |
 | `kodus-cell-reaper.timer` | One reaper pass a minute: destroys every machine past its hard expiry, whatever anyone renews |
 | `kodus-cell.target` | The three services, restarted in order |
+
+What bounds the cell on a shared host:
+
+- The memory admission (above): the cell takes a claim only while its memory fits what the cell may commit.
+- Each claim's containers carry Docker memory and CPU limits of the claim's size (4 GB and 2 CPUs when it asks none).
+- `kodus-cell.slice`, when the cell release's units ship it: the cell's units together get `MemoryMax` (default: the
+  memory the cell may commit), `CPUQuota` (default: 75% of the host's CPUs) and `TasksMax` (default 4096);
+  `--slice-memory-max-mb`, `--slice-cpu-quota` and `--slice-tasks-max` change them, and `upgrade` keeps them. The
+  slice holds the agent and the processes it starts; the claims' containers run under Docker's own cgroup, bounded by
+  their Docker limits, not by the slice.
+- Not turned on: the cell's per-claim aggregate cgroup limits (`-gvisor-claim-limits required`, off by default). They
+  need Docker on the systemd cgroup driver, `runsc` registered with `--systemd-cgroup`, and a root slice per cell
+  that the host owns; `cell-host.sh` sets up none of them.
 
 The egress and the injector share `kodus-cell-enforcers` (`10.214.0.0/29`, internal, outside the claims'
 `10.213.0.0/16`). If that subnet is taken on the host, set `ENFORCERS_SUBNET`, `EGRESS_ENFORCER_IP` and

@@ -124,11 +124,13 @@ installed() {
     b=$(bundle)
     load install --bundle "$b" "$@"
     stub_steps
+    ${UNITS_SETUP:-true}
     cmd_install
 }
 upgraded() { # upgraded [ARGS...]: then upgraded with ARGS
     load upgrade "$@"
     stub_steps
+    ${UNITS_SETUP:-true}
     cmd_upgrade
 }
 
@@ -250,6 +252,49 @@ test_check_warns_when_allocatable_exceeds_free_memory() {
     [ "${#MISSING[@]}" = 0 ]
     printf '%s\n' "${WARNINGS[@]}" >"$H/warnings"
     has "--memory-allocatable-mb 12288 is more than the 6144 MB free now" "$H/warnings"
+}
+
+# The units of a kodus-ai release that ships kodus-cell.slice (placeholders
+# @MEMORY_MAX@, @CPU_QUOTA@, @TASKS_MAX@).
+with_slice_units() {
+    mkdir -p "$H/data"
+    cp -R "$RT_DATA/." "$H/data/"
+    printf '[Slice]\nMemoryMax=@MEMORY_MAX@\nCPUQuota=@CPU_QUOTA@\nTasksMax=@TASKS_MAX@\n' >"$H/data/cell/systemd/kodus-cell.slice"
+    RT_DATA=$H/data
+}
+
+# Finding: the docs implied per-claim cgroup limits were on, but nothing
+# bounded the cell on a shared host: no slice, -gvisor-claim-limits off.
+test_cell_slice_caps_the_cell_below_the_host() {
+    new_host
+    meminfo 16384 10240
+    UNITS_SETUP=with_slice_units installed
+    local cpus
+    cpus=$(getconf _NPROCESSORS_ONLN)
+    has "MemoryMax=9216M" "$UNITS/kodus-cell.slice"
+    has "CPUQuota=$((cpus * 75))%" "$UNITS/kodus-cell.slice"
+    has "TasksMax=4096" "$UNITS/kodus-cell.slice"
+    has "KODUS_CELL_SLICE_MEMORY_MAX_MB=9216" "$ETC/cell.env"
+    test -s "$H/root$(readlink "$OPT/current")/systemd/kodus-cell.slice"
+    # Claim limits need Docker's systemd cgroup driver, runsc --systemd-cgroup
+    # and a per-cell root slice: not set up here, so never asked for.
+    hasnt "gvisor-claim-limits" "$ETC/cell.env"
+}
+
+test_cell_slice_settings_are_flags_and_survive_upgrade() {
+    new_host
+    UNITS_SETUP=with_slice_units installed --slice-memory-max-mb 6000 --slice-cpu-quota 150 --slice-tasks-max 2048
+    UNITS_SETUP=with_slice_units upgraded
+    has "MemoryMax=6000M" "$UNITS/kodus-cell.slice"
+    has "CPUQuota=150%" "$UNITS/kodus-cell.slice"
+    has "TasksMax=2048" "$UNITS/kodus-cell.slice"
+}
+
+test_units_without_a_slice_still_install() {
+    new_host
+    installed
+    [ ! -e "$UNITS/kodus-cell.slice" ]
+    test -s "$UNITS/kodus-cell.service"
 }
 
 # --- runner ------------------------------------------------------------------
