@@ -196,6 +196,62 @@ test_unit_placeholders_are_substituted_and_unknown_ones_refused() {
     fails_with "@SOMETHING_NEW@" render_unit "$H/v.service" "$H/out2.service"
 }
 
+# Finding: the cell's memory admission took MemTotal less 1 GB as its own, as
+# on a dedicated host: next to Kodus (or any app) it admits claims into memory
+# those apps use, and the kernel's OOM killer picks among them.
+test_shared_host_memory_reserve_counts_the_apps_already_running() {
+    new_host
+    meminfo 16384 10240 # 6 GB in use by the host's other apps
+    installed
+    has "KODUS_CELL_MEMORY_RESERVE_MB=7168" "$ETC/cell.env"
+    has "-memory-reserve-mb 7168" "$ETC/cell.env"
+    hasnt "-memory-allocatable-mb" "$ETC/cell.env"
+}
+
+test_memory_reserve_survives_upgrade_while_claims_use_memory() {
+    new_host
+    meminfo 16384 10240
+    installed
+    meminfo 16384 2048 # the cell's own claims now hold most of it
+    upgraded
+    has "-memory-reserve-mb 7168" "$ETC/cell.env"
+}
+
+test_memory_flags_reach_the_cell() {
+    new_host
+    installed --memory-reserve-mb 4096 --memory-allocatable-mb 8192
+    has "-memory-reserve-mb 4096" "$ETC/cell.env"
+    has "-memory-allocatable-mb 8192" "$ETC/cell.env"
+    upgraded
+    has "-memory-reserve-mb 4096" "$ETC/cell.env"
+    has "-memory-allocatable-mb 8192" "$ETC/cell.env"
+    fails_with "--memory-reserve-mb 1g: a whole number of MB" installed --memory-reserve-mb 1g
+}
+
+test_check_refuses_a_host_whose_free_memory_holds_no_claim() {
+    new_host
+    meminfo 8192 2048 # 8 GB, 6 GB of it in use
+    load check
+    settings_defaults
+    MISSING=() WARNINGS=() OKS=()
+    check_memory
+    printf '%s\n' "${MISSING[@]}" >"$H/missing"
+    has "below one claim of the cell's default size (4096 MB)" "$H/missing"
+    has "FIX:" "$H/missing"
+}
+
+test_check_warns_when_allocatable_exceeds_free_memory() {
+    new_host
+    meminfo 16384 6144
+    load check --memory-allocatable-mb 12288
+    settings_defaults
+    MISSING=() WARNINGS=() OKS=()
+    check_memory
+    [ "${#MISSING[@]}" = 0 ]
+    printf '%s\n' "${WARNINGS[@]}" >"$H/warnings"
+    has "--memory-allocatable-mb 12288 is more than the 6144 MB free now" "$H/warnings"
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     trap '[ -z "${H:-}" ] || rm -rf "$H"' EXIT

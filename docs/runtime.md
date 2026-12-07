@@ -137,7 +137,7 @@ it yet.
 | gVisor | `runsc` registered as runtime `runsc` | installed by `cell-host.sh` (release pinned in `runtime/gvisor.tsv`) | yes |
 | cgroup | v1 works | v2 (per-claim aggregate limits) | warning |
 | Disk under `/var/lib/kodus-cell` | 20 GB free | 100 GB on XFS or btrfs (reflink: a PR's build reads the environment's build state through a clone; on ext4 it goes through overlay and most Node builds run twice) | yes |
-| Memory | 6 GB | 16 GB for more than one claim at a time | yes |
+| Memory | 4 GB the cell may commit (MemTotal less the reserve) | 16 GB for more than one claim at a time | yes |
 | Tools | `curl`, `openssl`, `tar`, `bzip2`, `sha512sum` | | yes |
 | Network | out to the hub (3410), OpenBao (8200), the evidence server (3420), the Git API, and the hosts on the egress allow-list | | the hub is checked |
 
@@ -202,7 +202,15 @@ sudo -E scripts/runtime/cell-host.sh install --bundle ./cell-host           # or
 
 No flag needs a value written by hand. The cell
 registers with the token's topology, and takes its claim ceiling from the host: a claim may ask up to the memory the
-cell may commit (MemTotal less 1 GB) and the host's CPUs; a claim that asks nothing gets 4 GB and 2 CPUs.
+cell may commit and the host's CPUs; a claim that asks nothing gets 4 GB and 2 CPUs.
+
+The memory the cell may commit is MemTotal less a reserve for everything else on the host. `install` sets the reserve
+to what the host uses when it runs (MemTotal less MemAvailable) plus 1 GB for the cell itself, and `upgrade` keeps it;
+`check` refuses a host where what is left holds no 4 GB claim. A cell on the Kodus host itself (or next to any other
+app) needs a reserve that covers that app at its peak, not at the moment of the install: Kodus with the control plane
+(the API, the worker, the web app, Postgres, RabbitMQ, MongoDB, the hub, the runtime-worker and OpenBao) plus 1 GB;
+read their peak with `docker stats` and pass `--memory-reserve-mb <that>`, or cap the cell with
+`--memory-allocatable-mb`. A dedicated host can take a smaller reserve.
 
 `install` checks the host, installs gVisor's `runsc`, `containerd-shim-runsc-v1` and the `gvisor-bin/` sidecars next to
 `runsc` (the sentry among them) from the pinned release after checking its SHA-512 (and the published one), registers `runsc` with Docker (`runsc install`, then a Docker reload, not
@@ -230,7 +238,7 @@ into `/var/lib/kodus-cell/work/trust/` at start, and mounts it read-only into ev
 secrets, so an HTTPS call to a secret's host trusts the injector. Java services are not covered: they need the CA
 (`/etc/kodus/cell-ca.pem` inside the machine) in their own truststore.
 
-Options: `--egress-allow` (the hosts every claim may reach; default the image registry, npm and the Debian, Ubuntu and
+Options: `--memory-reserve-mb N` and `--memory-allocatable-mb N` (above), `--egress-allow` (the hosts every claim may reach; default the image registry, npm and the Debian, Ubuntu and
 Alpine mirrors), `--upstream-dns` (default `1.1.1.1:53`; set your resolver on a closed network), `--sandbox-pool N`
 (blank sandboxes kept ready, counted in the memory admission), `--sandbox-memory-mb N` and `--sandbox-cpus N` (each code
 sandbox's size; default 2048 MB and 2 CPUs, kept across upgrades), `--workdir` (the claims' scratch and state; put it

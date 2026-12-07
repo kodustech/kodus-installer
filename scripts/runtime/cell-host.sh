@@ -41,6 +41,11 @@
 #   --sandbox-memory-mb N  memory of each code sandbox, MB (default: the
 #                       cell's, 2048); counted in the memory admission
 #   --sandbox-cpus N    CPUs of each code sandbox (default: the cell's, 2)
+#   --memory-reserve-mb N  memory the cell's admission leaves to this host, MB
+#                       (default at install: what the host uses now, MemTotal
+#                       less MemAvailable, plus 1024; kept across upgrades)
+#   --memory-allocatable-mb N  memory the cell may commit to claims, MB
+#                       (default: MemTotal less the reserve)
 #   --gvisor-archive F  gvisor.tar.bz2 already downloaded; still checked
 #                       against runtime/gvisor.tsv
 #   --reinstall-runsc   replace a runsc that is already registered
@@ -90,7 +95,7 @@ DEFAULT_EGRESS_ALLOW=registry-1.docker.io,auth.docker.io,production.cloudfront.d
 COMMAND=${1:-}
 [ $# -gt 0 ] && shift
 BUNDLE='' TOKEN_FILE='' RELEASE='' CELL_IMAGE_ARG='' CELL_BIN_DIR='' WORKDIR_R='' DEFAULT_WORKDIR=/var/lib/kodus-cell
-EXTRA_CELL_ARGS='' EXTRA_CELL_ARGS_SET=0
+EXTRA_CELL_ARGS='' EXTRA_CELL_ARGS_SET=0 MEMORY_RESERVE_MB='' MEMORY_ALLOCATABLE_MB=''
 EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPUS='' GVISOR_ARCHIVE='' REINSTALL_RUNSC=0
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
@@ -108,6 +113,8 @@ while [ $# -gt 0 ]; do
         --sandbox-pool) SANDBOX_POOL=${2:?}; shift 2 ;;
         --sandbox-memory-mb) SANDBOX_MEMORY_MB=${2:?}; shift 2 ;;
         --sandbox-cpus) SANDBOX_CPUS=${2:?}; shift 2 ;;
+        --memory-reserve-mb) MEMORY_RESERVE_MB=${2:?}; shift 2 ;;
+        --memory-allocatable-mb) MEMORY_ALLOCATABLE_MB=${2:?}; shift 2 ;;
         --gvisor-archive) GVISOR_ARCHIVE=${2:?}; shift 2 ;;
         --reinstall-runsc) REINSTALL_RUNSC=1; shift ;;
         --min-free-gb) MIN_FREE_GB=${2:?}; shift 2 ;;
@@ -146,7 +153,20 @@ settings_defaults() {
         [ -n "$EGRESS_ENFORCER_IP" ] || EGRESS_ENFORCER_IP=$(rt_env_get "$ETC/cell.env" EGRESS_ENFORCER_IP)
         [ -n "$INJECTOR_ENFORCER_IP" ] || INJECTOR_ENFORCER_IP=$(rt_env_get "$ETC/cell.env" INJECTOR_ENFORCER_IP)
         [ "$EXTRA_CELL_ARGS_SET" = 1 ] || EXTRA_CELL_ARGS=$(rt_env_get "$ETC/cell.env" KODUS_CELL_EXTRA_ARGS)
+        [ -n "$MEMORY_RESERVE_MB" ] || MEMORY_RESERVE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_RESERVE_MB)
+        [ -n "$MEMORY_ALLOCATABLE_MB" ] || MEMORY_ALLOCATABLE_MB=$(rt_env_get "$ETC/cell.env" KODUS_CELL_MEMORY_ALLOCATABLE_MB)
     fi
+    # The reserve is read once, at install, before the cell holds any memory:
+    # what the host's other apps (Kodus itself, on a shared server) use then,
+    # plus the cell's own 1 GB. An upgrade keeps it (the cell's claims would
+    # count as the host's otherwise).
+    if [ -z "$MEMORY_RESERVE_MB" ]; then
+        local total avail
+        total=$(meminfo_mb MemTotal) avail=$(meminfo_mb MemAvailable)
+        MEMORY_RESERVE_MB=$((HOST_RESERVE_MB + (total > avail ? total - avail : 0)))
+    fi
+    case "$MEMORY_RESERVE_MB" in '' | *[!0-9]*) rt_die "--memory-reserve-mb $MEMORY_RESERVE_MB: a whole number of MB" ;; esac
+    case "$MEMORY_ALLOCATABLE_MB" in '' | 0) MEMORY_ALLOCATABLE_MB='' ;; *[!0-9]*) rt_die "--memory-allocatable-mb $MEMORY_ALLOCATABLE_MB: a whole number of MB" ;; esac
     # cell.env holds them in double quotes, and systemd splits them on spaces.
     case "$EXTRA_CELL_ARGS" in
         *[\"\\\$\`\']* | *$'\n'*) rt_die "--extra-cell-args: no quotes, backslashes, \$ or backticks (flags and values separated by spaces)" ;;
@@ -304,6 +324,15 @@ check_cgroup_v2() { # check_cgroup_v2 required|optional
     fi
 }
 
+# /proc/meminfo, or a test's (KODUS_CELL_MEMINFO under KODUS_RUNTIME_TEST_MODE=1).
+MEMINFO=/proc/meminfo
+[ "${KODUS_RUNTIME_TEST_MODE:-0}" != 1 ] || MEMINFO=${KODUS_CELL_MEMINFO:-$MEMINFO}
+HOST_RESERVE_MB=1024 MIN_CLAIM_MB=4096
+meminfo_mb() {
+    [ -r "$MEMINFO" ] || { echo 0; return 0; }
+    awk -v k="$1:" '$1 == k { printf "%d", $2 / 1024; found = 1 } END { if (!found) printf "0" }' "$MEMINFO"
+}
+
 workdir_fs() { stat -f -c %T "$(existing_parent "$WORKDIR")" 2>/dev/null || echo unknown; }
 
 check_disk_gvisor() {
@@ -321,15 +350,24 @@ check_disk_gvisor() {
     fi
 }
 
+# The memory the cell may commit is checked against one claim of the cell's
+# default size: -gvisor-mem-limit, 4g when empty (kodus-ai
+# apps/runtime-cell/cmd/cell/config.go); a smaller host admits no claim.
 check_memory() {
-    local mb
-    mb=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || echo 0)
-    if [ "$mb" -lt 6144 ]; then
-        miss "${mb} MB of memory: at least 6 GB (one claim of the default size, 4 GB, plus 1 GB for the host)"
-    elif [ "$mb" -lt 16384 ]; then
-        warn "${mb} MB of memory: 16 GB recommended for more than one claim at a time"
+    local total avail alloc
+    total=$(meminfo_mb MemTotal) avail=$(meminfo_mb MemAvailable)
+    alloc=${MEMORY_ALLOCATABLE_MB:-$((total - MEMORY_RESERVE_MB))}
+    if [ "$alloc" -lt "$MIN_CLAIM_MB" ]; then
+        miss "the cell may commit ${alloc} MB to claims (MemTotal ${total} MB less a ${MEMORY_RESERVE_MB} MB reserve for this host's other apps and the cell): below one claim of the cell's default size (${MIN_CLAIM_MB} MB). FIX: free memory on this host or add more; on a host of its own only, a smaller --memory-reserve-mb"
+        return 0
+    fi
+    if [ -n "$MEMORY_ALLOCATABLE_MB" ] && [ "$MEMORY_ALLOCATABLE_MB" -gt "$avail" ]; then
+        warn "--memory-allocatable-mb $MEMORY_ALLOCATABLE_MB is more than the ${avail} MB free now: claims would take memory this host's other apps use. FIX: --memory-allocatable-mb $((avail > HOST_RESERVE_MB ? avail - HOST_RESERVE_MB : 0)) or less"
+    fi
+    if [ "$alloc" -lt $((2 * MIN_CLAIM_MB)) ]; then
+        warn "the cell may commit ${alloc} MB to claims: one claim of the default size at a time (16 GB hosts run more)"
     else
-        ok "${mb} MB of memory"
+        ok "the cell may commit ${alloc} MB to claims (MemTotal ${total} MB, ${MEMORY_RESERVE_MB} MB reserved for this host)"
     fi
 }
 
@@ -678,6 +716,8 @@ CELL_ID=$CELL_ID
 KODUS_CELL_RELEASE=$RELEASE
 KODUS_CELL_WORKDIR=$WORKDIR_R
 KODUS_CELL_EXTRA_ARGS="$EXTRA_CELL_ARGS"
+KODUS_CELL_MEMORY_RESERVE_MB=$MEMORY_RESERVE_MB
+KODUS_CELL_MEMORY_ALLOCATABLE_MB=$MEMORY_ALLOCATABLE_MB
 KODUS_CELL_EGRESS_ALLOW=$EGRESS_ALLOW
 KODUS_CELL_SANDBOX_POOL=$SANDBOX_POOL
 KODUS_CELL_SANDBOX_MEMORY_MB=$SANDBOX_MEMORY_MB
@@ -691,7 +731,7 @@ INJECTOR_ENFORCER_IP=$INJECTOR_ENFORCER_IP
 EGRESS_ARGS=
 INJECTOR_DOCKER_ARGS=
 INJECTOR_ARGS="$injector_args"
-CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 $sandbox_args $browser_args${EXTRA_CELL_ARGS:+ $EXTRA_CELL_ARGS}"
+CELL_ARGS="-isolation-backend gvisor -egress-control egress=https://127.0.0.1:9443,resolver=https://127.0.0.1:9443,injector=https://127.0.0.1:9445 -policy-key $ETC_R/policy.key.pem -egress-allow $EGRESS_ALLOW -cell-ca-cert $ETC_R/injector/cell-ca.pem -gvisor-egress-container $EGRESS_NAME -gvisor-holder-image $HOLDER_IMAGE -gvisor-builder-image $BUILDER_IMAGE -gvisor-helper-image $HELPER_IMAGE -gvisor-registry-image $REGISTRY_IMAGE -gvisor-observer-image $OBSERVER_IMAGE -gvisor-observer-tls-dir $ETC_R/observer-server -observer-server-name kodus-observer -gvisor-mirror-goproxy http://mirror.cell.internal:8080/go,off -gvisor-mirror-registry mirror.cell.internal:8080 -memory-reserve-mb $MEMORY_RESERVE_MB${MEMORY_ALLOCATABLE_MB:+ -memory-allocatable-mb $MEMORY_ALLOCATABLE_MB} $sandbox_args $browser_args${EXTRA_CELL_ARGS:+ $EXTRA_CELL_ARGS}"
 EOF
     cat >"$REAPER_ENV" <<EOF
 # Written by kodus-installer scripts/runtime/cell-host.sh; read by kodus-cell-reaper.service.
