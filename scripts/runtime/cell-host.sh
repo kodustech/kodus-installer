@@ -13,6 +13,9 @@
 #   upgrade   [--release R] [--cell-image REF | --cell-bin-dir DIR]
 #             Installs another cell release beside the current one and restarts on it.
 #   rollback  Restarts on the release installed before the current one.
+#             upgrade and rollback first wait for the claims live on the cell
+#             to end: [--drain-timeout MIN] (default 30), then refuse; --force
+#             restarts at once, ending their Runs.
 #   rotate-local-pki   Re-issues the egress, injector and observer certificates.
 #   status    The units, the release, the cell id and the agent's metrics.
 #   backup    --out FILE   The cell's identity, local PKI, config and bake catalog.
@@ -117,6 +120,7 @@ EXTRA_CELL_ARGS='' EXTRA_CELL_ARGS_SET=0 MEMORY_RESERVE_MB='' MEMORY_ALLOCATABLE
 SLICE_MEMORY_MAX_MB='' SLICE_CPU_QUOTA='' SLICE_TASKS_MAX='' METRICS_PORT=''
 EGRESS_ALLOW='' UPSTREAM_DNS='' SANDBOX_POOL='' SANDBOX_MEMORY_MB='' SANDBOX_CPUS='' GVISOR_ARCHIVE='' REINSTALL_RUNSC=0
 ENFORCERS_SUBNET='' EGRESS_ENFORCER_IP='' INJECTOR_ENFORCER_IP=''
+DRAIN_TIMEOUT_MIN=30 FORCE=0
 DRY_RUN=0 HUB_URL='' HUB_CA='' OUT='' PURGE=0 REMOVE_RUNSC=0 MIN_FREE_GB=20
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -154,6 +158,8 @@ while [ $# -gt 0 ]; do
         --purge) PURGE=1; shift ;;
         --remove-runsc) REMOVE_RUNSC=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --drain-timeout) DRAIN_TIMEOUT_MIN=${2:?}; shift 2 ;;
+        --force) FORCE=1; shift ;;
         -h | --help) usage; exit 0 ;;
         *) rt_die "unknown option $1 (see --help)" ;;
     esac
@@ -987,6 +993,44 @@ register_cell() {
     [ -n "$CELL_ID" ] || rt_die "cell register wrote no certificate"
 }
 
+# --- drain --------------------------------------------------------------------
+# The agent has no drain mode: on SIGTERM it releases its claims, and the Runs
+# on them end. So a restart waits until its /metrics counts no claim
+# acquiring, ready or held (cell_claims{state}); new claims can still arrive
+# meanwhile, and the wait starts over on them.
+live_claims() { # the claims live now; fails when /metrics does not answer
+    local port
+    port=$(rt_env_get "$ETC/cell.env" KODUS_CELL_METRICS_PORT)
+    curl -fsS --max-time 5 "http://127.0.0.1:${port:-$DEFAULT_METRICS_PORT}/metrics" 2>/dev/null |
+        awk '/^cell_claims[{]/ && /state="(acquiring|ready|held)"/ { n += $NF } END { printf "%d", n }'
+}
+
+drain_claims() {
+    local n deadline
+    case "$DRAIN_TIMEOUT_MIN" in '' | *[!0-9]*) rt_die "--drain-timeout $DRAIN_TIMEOUT_MIN: whole minutes" ;; esac
+    if [ "$DRY_RUN" = 1 ]; then
+        printf '[dry-run] wait up to %s min for the claims live on this cell to end\n' "$DRAIN_TIMEOUT_MIN"
+        return 0
+    fi
+    if ! n=$(live_claims); then
+        rt_warn "the agent's /metrics does not answer (is the cell running?): restarting without counting its claims"
+        return 0
+    fi
+    if [ "$FORCE" = 1 ]; then
+        [ "$n" = 0 ] || rt_warn "$n claim(s) live on this cell: restarting anyway (--force); their Runs end"
+        return 0
+    fi
+    deadline=$(($(date +%s) + DRAIN_TIMEOUT_MIN * 60))
+    while [ "$n" != 0 ]; do
+        [ "$(date +%s)" -lt "$deadline" ] ||
+            rt_die "$n claim(s) still live on this cell after ${DRAIN_TIMEOUT_MIN} min: nothing was restarted. Wait for them (cell-host.sh status), or --force to end their Runs now"
+        rt_info "$n claim(s) live on this cell; waiting for them to end (up to ${DRAIN_TIMEOUT_MIN} min; --force restarts now)..."
+        sleep 15
+        n=$(live_claims) || n=0
+    done
+    rt_info "No claim live on this cell."
+}
+
 start_units() {
     run "$SYSTEMCTL" daemon-reload
     run "$SYSTEMCTL" enable kodus-cell.target kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell-reaper.timer
@@ -1086,6 +1130,7 @@ cmd_upgrade() {
     install_binaries "$CELL_SOURCE"
     build_observer_image
     stage_config
+    drain_claims
     activate_release
     # The deploy order of the Runtime: injector, egress, then the agent (the
     # agent refuses work until both alert feeds answer).
@@ -1099,6 +1144,7 @@ cmd_rollback() {
     local prev cur
     prev=$(readlink "$OPT/previous" 2>/dev/null) || rt_die "no previous release to roll back to"
     cur=$(readlink "$OPT/current")
+    drain_claims
     ln -sfn "$prev" "$OPT/current"
     ln -sfn "$cur" "$OPT/previous"
     # The images it ran with (observer, builder, sandbox), its config and

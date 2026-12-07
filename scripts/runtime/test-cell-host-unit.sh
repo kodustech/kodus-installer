@@ -444,6 +444,53 @@ test_upgrade_flips_current_after_staging_then_restarts() {
     has "restart kodus-cell.target" "$H/systemctl.log"
 }
 
+# Finding: upgrade and rollback restarted kodus-cell.target at once, ending
+# every Run in flight on the cell (the agent releases its claims on SIGTERM).
+metrics() { printf '# TYPE cell_claims gauge\ncell_claims{state="ready"} %d\ncell_claims{state="held"} %d\ncell_claims{state="released"} 5\ncell_claims{state="failed"} 1\n' "$1" "$2" >"$H/metrics"; }
+
+test_upgrade_does_not_restart_over_live_claims() {
+    new_host
+    installed
+    local cur
+    cur=$(readlink "$OPT/current")
+    metrics 2 1
+    : >"$H/systemctl.log"
+    fails_with "3 claim(s) still live on this cell" child upgraded --release r2 --drain-timeout 0
+    fails_with "--force" child upgraded --release r2 --drain-timeout 0
+    hasnt "restart" "$H/systemctl.log"
+    [ "$(readlink "$OPT/current")" = "$cur" ] || { echo "current moved"; return 1; }
+}
+
+test_upgrade_force_restarts_over_live_claims_and_says_so() {
+    new_host
+    installed
+    metrics 2 0
+    upgraded --release r2 --force >"$H/out" 2>&1
+    has "2 claim(s) live on this cell: restarting anyway (--force)" "$H/out"
+    has "restart kodus-cell.target" "$H/systemctl.log"
+}
+
+test_upgrade_restarts_once_no_claim_is_live() {
+    new_host
+    installed
+    metrics 0 0
+    upgraded --release r2 --drain-timeout 0 >"$H/out" 2>&1
+    has "No claim live on this cell" "$H/out"
+    has "restart kodus-cell.target" "$H/systemctl.log"
+}
+
+test_rollback_does_not_restart_over_live_claims() {
+    new_host
+    installed
+    metrics 0 0
+    upgraded --release r2
+    metrics 1 0
+    : >"$H/systemctl.log"
+    fails_with "1 claim(s) still live on this cell" child rollback_now --drain-timeout 0
+    hasnt "restart" "$H/systemctl.log"
+}
+rollback_now() { load rollback "$@"; stub_steps; cmd_rollback; }
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     # A test removes the host it made; a child step (child) leaves it.
