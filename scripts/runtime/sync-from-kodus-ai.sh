@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copies the Runtime files the installer vendors from a kodus-ai checkout:
 # OpenBao's config and policies, the Runtime's grant scripts and the cell
-# release's pinned public keys (cell-host.sh --release-bundle verifies with them), each with a
+# release's pinned public keys (cell-host.sh --release-bundle verifies with them), the
+# cell host's reaper and update-watch units, each with a
 # header naming the commit, and mirrors the ones the kodus-runtime chart packs
 # into charts/kodus-runtime/files. --check only reports drift (exit 1), for CI.
 #
@@ -20,7 +21,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -d "$FROM/apps/runtime" ] || rt_die "--from must be a kodus-ai checkout that has apps/runtime"
-SHA=$(git -C "$FROM" log -1 --format=%h -- docker/openbao scripts/runtime apps/runtime-cell/internal/releasesig/keys)
+SHA=$(git -C "$FROM" log -1 --format=%h -- docker/openbao scripts/runtime apps/runtime-cell/internal/releasesig/keys apps/runtime-cell/deploy/docker-gvisor)
 BRANCH=$(git -C "$FROM" rev-parse --abbrev-ref HEAD)
 
 # source in kodus-ai -> destination here -> comment prefix
@@ -31,7 +32,11 @@ docker/openbao/policies/kodus-runtime-injector.hcl runtime/openbao/policies/kodu
 docker/openbao/create-database.sql runtime/sql/openbao-database.sql --
 scripts/runtime/runtime-reader-grants.sql runtime/sql/runtime-reader-grants.sql --
 scripts/runtime/runtime-secrets-reader-grants.sql runtime/sql/runtime-secrets-reader-grants.sql --
-apps/runtime-cell/internal/releasesig/keys/cell-release.pub runtime/cell/cell-release.pub #"
+apps/runtime-cell/internal/releasesig/keys/cell-release.pub runtime/cell/cell-release.pub #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell-reaper.service runtime/cell/systemd/kodus-cell-reaper.service #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell-reaper.timer runtime/cell/systemd/kodus-cell-reaper.timer #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell-update-watch.service runtime/cell/systemd/kodus-cell-update-watch.service #
+apps/runtime-cell/deploy/docker-gvisor/kodus-cell-update-watch.timer runtime/cell/systemd/kodus-cell-update-watch.timer #"
 
 # The chart packs its own copy (helm cannot read outside the chart directory).
 chart_copy() {

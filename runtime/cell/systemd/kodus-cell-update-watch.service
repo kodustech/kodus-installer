@@ -1,3 +1,5 @@
+# Vendored from kodustech/kodus-ai@d54740179f (kr-runtime-ee-license) apps/runtime-cell/deploy/docker-gvisor/kodus-cell-update-watch.service.
+# Re-sync with scripts/runtime/sync-from-kodus-ai.sh; do not edit by hand.
 # The automatic rollback of `cell update` (internal/cellupdate watch.go).
 # While a new release is on probation (`cell update` wrote
 # /opt/kodus-cell/update-pending.json right before its swap), the release
@@ -7,8 +9,6 @@
 # cell.env and units, and restarts kodus-cell.target. It runs from
 # previous/bin/cell, never from the release on probation, so a new cell that
 # crashes at start cannot keep itself installed. It reads local files only.
-# Derived from kodus-ai apps/runtime-cell/deploy/docker-gvisor/kodus-cell-update-watch.service.
-# Installed by scripts/runtime/cell-host.sh.
 [Unit]
 Description=Kody Runtime cell update watch (rolls back a release that never reached the hub)
 ConditionPathExists=/opt/kodus-cell/update-pending.json

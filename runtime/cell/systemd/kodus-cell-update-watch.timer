@@ -1,7 +1,8 @@
+# Vendored from kodustech/kodus-ai@d54740179f (kr-runtime-ee-license) apps/runtime-cell/deploy/docker-gvisor/kodus-cell-update-watch.timer.
+# Re-sync with scripts/runtime/sync-from-kodus-ai.sh; do not edit by hand.
 # Wall-clock minutes, not OnUnitActiveSec: the service is skipped by its
 # condition whenever no update is on probation, and a calendar timer fires
 # regardless of how the last run ended.
-# Installed by scripts/runtime/cell-host.sh.
 [Unit]
 Description=Look every minute at a cell release on probation after cell update
 
