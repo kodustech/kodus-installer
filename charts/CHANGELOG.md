@@ -19,9 +19,14 @@ next published one.
 ### Added
 
 - `services.<name>.extraVolumes` and `extraVolumeMounts`: Volume and VolumeMount
-  lists for a service's pod. The Kody Runtime chart (`charts/kodus-runtime`) needs
-  them to give the API OpenBao's CA and its AppRole (`<release>-product-files` at
-  `/runtime/openbao`).
+  lists for a service's pod and container (for example a CA or a credential file
+  mounted read-only from a Secret).
+
+### Fixed
+
+- The `helm test` pods (api health, webhooks health, datastores) take the
+  chart-wide scheduling (`nodeSelector`, `tolerations`, `affinity`), so they can
+  land on a dedicated, tainted node pool.
 
 ## [0.4.1] — 2026-11-30 · Kodus 2.2.13
 

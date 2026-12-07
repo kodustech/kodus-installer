@@ -608,8 +608,6 @@ postgres:
   bundled:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     image: pgvector/pgvector:pg16
     database: kodus_db
     username: kodusdev
@@ -696,8 +694,6 @@ mongodb:
   bundled:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     # Pinned, never floating, same as docker-compose.yml. 8.3.13 is what
     # `mongo:8` resolves to today, so a release that ran the floating tag keeps
     # opening its data (8.2 cannot open files written by 8.3).
@@ -746,8 +742,6 @@ rabbitmq:
   bundled:
     extraEnv: []
     extraEnvFrom: []
-    extraVolumes: []
-    extraVolumeMounts: []
     # Pre-built Kodus image: delayed_message_exchange plugin + kodus-ai/kodus-ast
     # vhosts baked in. Runs init-definitions.sh on boot (same as docker-compose).
     image: ghcr.io/kodustech/kodus-rabbitmq:4.2.2-kodus.1
