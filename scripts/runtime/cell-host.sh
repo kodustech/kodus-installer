@@ -86,9 +86,10 @@
 #   it. No --bundle, --token-file or secret is taken: the image holds no
 #   identity and no OpenBao AppRole, so its injector runs without a secret
 #   store (claims with org secrets are not served by it).
-#   seal stops the cell and removes the identity, the local PKI (keys, policy
+#   seal removes the cell's workload, the identity, the local PKI (keys, policy
 #   key, certificates), the cell id, the bootstrap file and the files the cell
-#   left in /tmp, then arms the first-boot enrollment again. The release, gVisor,
+#   left in /tmp, arms the first-boot enrollment again, and stops the cell last:
+#   the cell gone from the hub means the host is sealed. The release, gVisor,
 #   Docker's images and the work directory stay. Run it as the last step before
 #   the host is saved as an image.
 #
@@ -1260,16 +1261,23 @@ cmd_seal() {
     cell=$(rt_env_get "$ETC/cell.env" CELL_ID)
     boot=$(sed -n 's/^ExecStart=.* register -bootstrap \([^ ]*\) .*/\1/p' "$UNITS/$FLEET_ENROLL_UNIT")
     boot=${boot:-$FLEET_DEFAULT_BOOTSTRAP}
-    run "$SYSTEMCTL" stop kodus-cell-update-watch.timer kodus-cell-reaper.timer kodus-cell.target kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service || true
+    # The cell stops LAST. The fleet snapshots this host as soon as the hub sees
+    # the cell gone (kodus-ai apps/runtime/src/fleet/template/hub-host-sealer.ts),
+    # and kodus-cell.service is bound to the egress: stopping any of the cell's
+    # units drops the connection. So everything the image must not carry goes
+    # while the cell is still connected and idle (the cell takes cell.seal only
+    # with no bake or claim running), and the disconnect means "sealed".
+    # Nothing restarts the cell or renews its certificate meanwhile.
+    run "$SYSTEMCTL" stop kodus-cell-update-watch.timer kodus-cell-reaper.timer || true
     run "$SYSTEMCTL" disable kodus-cell-update-watch.timer kodus-cell-reaper.timer || true
-    run "$DOCKER" rm -f "$EGRESS_NAME" "$INJECTOR_NAME" || true
-    run "$DOCKER" network rm "$ENFORCERS_NAME" || true
+    # The workload: the slow part on a large environment (its volumes go too).
     if [ -n "$cell" ] && [ "$DRY_RUN" = 0 ]; then
         "$DOCKER" ps -aq --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" rm -f -v >/dev/null 2>&1 || true
         "$DOCKER" network ls -q --filter "label=kodus.cell=$cell" | xargs -r "$DOCKER" network rm >/dev/null 2>&1 || true
     fi
     # The identity and everything made on this host with it (write_local_pki):
-    # the local CA, the leaves it signed, the policy key, the injector CA.
+    # the local CA, the leaves it signed, the policy key, the injector CA. The
+    # running cell, egress and injector hold what they need in memory.
     run rm -rf "$ETC/identity" "$ETC/egress" "$ETC/injector" "$ETC/observer-server"
     run rm -f "$ETC"/local-ca.* "$ETC"/observer-client-* "$ETC"/policy.*.pem "$ETC/trust.pem" "$ETC/fleet-hub-url" "$ETC/fleet-ready"
     # The token, if the provider's file is still there, and what the cell wrote in /tmp.
@@ -1288,6 +1296,11 @@ cmd_seal() {
         done
     fi
     run "$SYSTEMCTL" reset-failed "$FLEET_ENROLL_UNIT" || true
+    sync
+    # Now the cell may go: the hub sees it disconnect and the snapshot can start.
+    run "$SYSTEMCTL" stop kodus-cell.target kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service || true
+    run "$DOCKER" rm -f "$EGRESS_NAME" "$INJECTOR_NAME" || true
+    run "$DOCKER" network rm "$ENFORCERS_NAME" || true
     rt_ok "Host sealed: no identity, token or local key on it. Release ${cell:+of cell $cell }and gVisor kept; it enrolls itself at first boot from $boot. Save it now."
     rt_info "Revoke the cell it was in Kodus if it was enrolled: POST /runtime/cells/${cell:-<id>}/revoke."
 }

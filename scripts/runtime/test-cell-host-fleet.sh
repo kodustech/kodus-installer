@@ -155,7 +155,15 @@ mkdir -p "$H/var/lib/kodus-cell/state/bakes" "$H/usr/local/bin/gvisor-bin"
 printf 'x' >"$H/tmp/kodus-cell-scratch"
 mkdir -p "$H/tmp/kodus-work"
 printf 'x' >"$H/tmp/unrelated"
+# What is on the host at the moment the cell stops: the hub sees it gone then,
+# and the fleet snapshots the host right away (kodus-ai hub-host-sealer.ts).
+printf '#!/bin/sh\necho "systemctl $*" >>"%s/order.log"\necho "$*" >>"%s/systemctl.log"\ncase "$*" in stop*kodus-cell.service*|stop*kodus-cell-egress.service*)\n  [ ! -e "%s/etc/kodus/cell/identity" ] || echo identity >>"%s/at-stop"\n  [ ! -e "%s%s" ] || echo token >>"%s/at-stop"\n  [ ! -e "%s/tmp/kodus-cell-scratch" ] || echo tmp >>"%s/at-stop"\n  ! grep -q "^CELL_ID=." "%s/etc/kodus/cell/cell.env" || echo cell-id >>"%s/at-stop"\n  ! grep -q "^hubUrl: https" "%s/etc/kodus/cell/cell.yaml" || echo hub-url >>"%s/at-stop" ;;\nesac\n' "$H" "$H" "$H" "$H" "$H" "$BOOT" "$H" "$H" "$H" "$H" "$H" "$H" "$H" >"$H/bin/systemctl"
+printf '#!/bin/sh\necho "docker $*" >>"%s/order.log"\necho "$*" >>"%s/docker.log"\n' "$H" "$H" >"$H/bin/docker"
+: >"$H/at-stop"
 t "seal runs" ch seal
+t "when the cell stops, no identity, token, /tmp file, cell id or hub is left (the snapshot can start)" test ! -s "$H/at-stop"
+t "the cell's workload containers are removed before the cell stops" sh -c 'rm_at=$(grep -n "^docker ps -aq --filter label=kodus.cell=" "$0" | head -1 | cut -d: -f1); stop_at=$(grep -nE "^systemctl stop .*kodus-cell(-egress)?\.service" "$0" | head -1 | cut -d: -f1); [ -n "$rm_at" ] && [ -n "$stop_at" ] && [ "$rm_at" -lt "$stop_at" ]' "$H/order.log"
+t "the cell stops last: nothing but the enforcers' cleanup follows it" sh -c 'stop_at=$(grep -nE "^systemctl stop .*kodus-cell\.service" "$0" | head -1 | cut -d: -f1); ! tail -n +"$((stop_at + 1))" "$0" | grep -vE "^docker (rm -f kodus-cell-egress kodus-cell-injector|network rm kodus-cell-enforcers)$" | grep -q .' "$H/order.log"
 t "the identity is gone" test ! -e "$H/etc/kodus/cell/identity"
 t "so are the cell-local CA, its keys and the policy key" sh -c 'cd "$0/etc/kodus/cell" && ! ls local-ca.* policy.* observer-client-* egress injector observer-server fleet-ready 2>/dev/null | grep -q .' "$H"
 t "the token (bootstrap file) is gone" test ! -e "$H$BOOT"
