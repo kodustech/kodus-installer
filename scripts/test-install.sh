@@ -26,6 +26,9 @@ if [ "$1" = compose ]; then
         up)
             shift
             echo "$*" >> "$STUB_UP_LOG"
+            if [ -n "${STUB_ENV_LOG:-}" ]; then
+                printf 'API_PG_DB_PASSWORD=%s\n' "${API_PG_DB_PASSWORD:-}" > "$STUB_ENV_LOG"
+            fi
             exit "${STUB_UP_STATUS:-0}"
             ;;
         ps) echo "stub-container-id" ;;
@@ -97,6 +100,22 @@ if [ "$code" != 42 ] || grep -Fq 'Installation completed!' "$WORK/out"; then
     tail -20 "$WORK/out"
 else
     echo "ok   compose up failure aborts installation"
+fi
+
+# Unquoted values containing '#' must not be truncated; inline comments start at whitespace + '#'.
+cp "$WORK/base.env" "$WORK/install/.env"
+printf '%s\n' 'API_PG_DB_PASSWORD=p@ss#word # inline comment' >> "$WORK/install/.env"
+: > "$WORK/env.log"
+code=0
+(cd "$WORK/install" && PATH="$WORK/bin:$PATH" STUB_UP_LOG="$WORK/up.log" \
+    STUB_ENV_LOG="$WORK/env.log" ./scripts/install.sh >"$WORK/out" 2>&1) || code=$?
+got_pw=$(cat "$WORK/env.log")
+if [ "$code" != 0 ] || [ "$got_pw" != "API_PG_DB_PASSWORD=p@ss#word" ]; then
+    failed=1
+    echo "FAIL unquoted value with '#' preserved (exit $code, got '$got_pw', want 'API_PG_DB_PASSWORD=p@ss#word')"
+    tail -20 "$WORK/out"
+else
+    echo "ok   unquoted value with '#' preserved and inline comment stripped"
 fi
 
 exit "$failed"
