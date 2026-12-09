@@ -403,7 +403,7 @@ is_optional_service() {
 service_down_status() {
     case "$1" in
         api|worker|webhooks|kodus-web|rabbitmq|db_kodus_postgres|db_kodus_mongodb) echo fail ;;
-        kodus-mcp-manager|worker-analytics) echo warn ;;
+        kodus-mcp-manager|worker-analytics|worker-security-scan) echo warn ;;
         *) echo unknown ;;
     esac
 }
@@ -418,6 +418,7 @@ service_down_impact() {
         db_kodus_postgres|db_kodus_mongodb) echo "Kodus has no database: nothing works until it is back." ;;
         kodus-mcp-manager) echo "Reviews run without the MCP tools your organizations connected." ;;
         worker-analytics) echo "Cockpit analytics stop updating; reviews are not affected." ;;
+        worker-security-scan) echo "Deep scans wait in the queue; reviews are not affected." ;;
     esac
 }
 

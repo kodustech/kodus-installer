@@ -188,6 +188,7 @@ Common fixes:
 - **api** — application API
 - **worker** — background jobs (runs the reviews)
 - **worker-analytics** — optional analytics ingestion (Compose: `analytics` profile; Helm: `services.worker-analytics.enabled=true`)
+- **worker-security-scan** — optional deep scan worker, alpha (Compose: `security-scan` profile; Helm: `services.worker-security-scan.enabled=true`; both need `ALPHA_FEATURES=true`)
 - **webhooks** — receives Git provider events and enqueues review jobs
 - **kodus-mcp-manager** — provisions Model Context Protocol (MCP) servers per organization (optional; Compose: `API_MCP_SERVER_ENABLED=true`, Helm: `services.mcp-manager.enabled=true`)
 - **rabbitmq** — message broker

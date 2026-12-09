@@ -120,6 +120,43 @@ services:
       rabbitmq:
         condition: service_healthy
 
+  # Deep scan worker (alpha). Same image as `worker`, only WORKER_ROLE differs:
+  # this process consumes the deep scan queue alone, so a scan's long model
+  # loops never share a process with reviews. Each running scan clones the
+  # repository into its sandbox and runs one slice in a child process.
+  #
+  # Opt-in: gated behind the `security-scan` compose profile. Deep scan also
+  # needs ALPHA_FEATURES=true in .env; without this worker a started scan
+  # waits in the queue. Enable with `COMPOSE_PROFILES=security-scan`.
+  worker-security-scan:
+    image: ${KODUS_REGISTRY:-ghcr.io/kodustech}/kodus-ai-worker:${IMAGE_TAG:-latest}
+    platform: linux/amd64
+    container_name: kodus-worker-security-scan
+    profiles:
+      - security-scan
+    volumes:
+      - log_volume:/app/logs
+    logging:
+      options:
+        max-size: "200m"
+        max-file: "10"
+    environment:
+      - ENV=production
+      - NODE_ENV=production
+      - WORKER_ROLE=security-scan
+      # Migrations belong to `api` only — see the note on the `worker` service.
+      - RUN_MIGRATIONS=false
+    networks:
+      - shared-network
+      - kodus-backend-services
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - db_kodus_postgres
+      - db_kodus_mongodb
+      - rabbitmq
+
   webhooks:
     image: ${KODUS_REGISTRY:-ghcr.io/kodustech}/kodus-ai-webhook:${IMAGE_TAG:-latest}
     platform: linux/amd64

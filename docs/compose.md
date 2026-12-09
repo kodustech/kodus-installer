@@ -80,6 +80,11 @@ MongoDB connection.
   ```bash
   docker compose --profile analytics up -d worker-analytics
   ```
+- **Deep scan worker** (alpha) — behind the `security-scan` Compose profile, and
+  needs `ALPHA_FEATURES=true` in `.env`. Start it with:
+  ```bash
+  docker compose --profile security-scan up -d worker-security-scan
+  ```
 - **PgBouncer** — behind the `pgbouncer` Compose profile, in transaction mode,
   in front of the bundled Postgres. See
   [PostgreSQL behind a pooler](#postgresql-behind-a-pooler-or-an-ha-cluster).

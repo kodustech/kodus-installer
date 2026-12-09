@@ -370,6 +370,34 @@ services:
       requests: { cpu: 250m, memory: 512Mi }
       limits:   { cpu: "1", memory: 1Gi }
 
+  # Deep scan worker (alpha). Consumes only the deep scan queue, so a scan's long
+  # model loops never share a process with reviews. Off by default: turn it on
+  # together with ALPHA_FEATURES=true in global.config, or a started scan waits
+  # in the queue.
+  worker-security-scan:
+    extraEnv: []
+    extraEnvFrom: []
+    enabled: false
+    image:
+      repository: ghcr.io/kodustech/kodus-ai-worker
+      tag: ""                          # REQUIRED when enabled
+    port: null
+    replicas: 1
+    env:
+      WORKER_ROLE: security-scan
+      RUN_MIGRATIONS: "false"
+    # Same health endpoint as the worker; here it checks the deep scan channel.
+    probes:
+      path: /health
+      port: 3334
+    # The consumer and each running slice are separate Node heaps, so the
+    # ceiling sits well above the review worker's.
+    resources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits:   { cpu: "1", memory: 4Gi }
+    # Like the worker, a scan clones the repository into /tmp (local sandbox),
+    # which defaults to 10Gi here too.
+
   webhooks:
     extraEnv: []
     extraEnvFrom: []
