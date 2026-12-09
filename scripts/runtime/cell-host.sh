@@ -1222,10 +1222,19 @@ install_fleet_units() {
         cp "$RT_DATA/cell/systemd/fleet-enroll.conf" "$d/$FLEET_DROPIN"
         chmod 644 "$d/$FLEET_DROPIN"
     done
-    for u in cell-host.sh lib.sh; do
-        [ "$RT_SCRIPTS_DIR/$u" -ef "$HOST_DIR/$u" ] || cp "$RT_SCRIPTS_DIR/$u" "$HOST_DIR/$u"
-        chmod 755 "$HOST_DIR/$u"
+    # The scripts keep the installer's layout (lib.sh sources
+    # scripts/license-lib.sh from two levels up); cell-host.sh at the top is
+    # the path the units and the operator run.
+    mkdir -p "$HOST_DIR/scripts/runtime"
+    for u in runtime/cell-host.sh runtime/lib.sh license-lib.sh; do
+        [ "$RT_ROOT/scripts/$u" -ef "$HOST_DIR/scripts/$u" ] || cp "$RT_ROOT/scripts/$u" "$HOST_DIR/scripts/$u"
+        chmod 755 "$HOST_DIR/scripts/$u"
     done
+    rm -f "$HOST_DIR/lib.sh"
+    if ! [ "$RT_SCRIPTS_DIR/cell-host.sh" -ef "$HOST_DIR/cell-host.sh" ]; then
+        printf '#!/usr/bin/env bash\nexec bash "$(dirname "$0")/scripts/runtime/cell-host.sh" "$@"\n' >"$HOST_DIR/cell-host.sh"
+        chmod 755 "$HOST_DIR/cell-host.sh"
+    fi
 }
 
 # fleet_enable_units: enabled for the next boot, none started: the host enrolls

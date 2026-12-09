@@ -96,7 +96,8 @@ t "no placeholder is left" hasnt "@BOOTSTRAP@" "$H/etc/systemd/system/kodus-cell
 t "the seal unit the cell starts on cell.seal is installed, runs seal as a oneshot, and is not enabled" sh -c 'grep -qx "Type=oneshot" "$0" && grep -qx "ExecStart=/opt/kodus-cell/host/cell-host.sh seal" "$0" && ! grep -q "^\[Install\]" "$0"' "$H/etc/systemd/system/kodus-cell-seal.service"
 t "the seal unit is not part of the cell's target (the seal stops that target)" hasnt "kodus-cell-seal" "$H/systemctl.log"
 t "a drop-in on each of injector, egress and cell" sh -c 'for u in kodus-cell-injector kodus-cell-egress kodus-cell; do test -s "$0/etc/systemd/system/$u.service.d/10-fleet-enroll.conf" || exit 1; done' "$H"
-t "the host's copy of the script and its lib are installed" sh -c 'test -x "$0/opt/kodus-cell/host/cell-host.sh" && test -x "$0/opt/kodus-cell/host/lib.sh"' "$H"
+t "the host's copy of the script, its lib and the license lib are installed" sh -c 'test -x "$0/opt/kodus-cell/host/cell-host.sh" && test -x "$0/opt/kodus-cell/host/scripts/runtime/cell-host.sh" && test -x "$0/opt/kodus-cell/host/scripts/runtime/lib.sh" && test -x "$0/opt/kodus-cell/host/scripts/license-lib.sh"' "$H"
+t "the host's copy runs on its own, with every file its lib sources (seal runs it at image time)" sh -c 'cp -R "$0/opt/kodus-cell/host" "$0/host-alone" && env -i PATH="$PATH" bash "$0/host-alone/cell-host.sh" --help >/dev/null' "$H"
 t "the units are enabled for the next boot" in_script fleet_enable_units
 t "enable names the enroll unit and the cell's units" has "enable kodus-cell-enroll.service kodus-cell.target kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service" "$H/systemctl.log"
 t "nothing is started or restarted" sh -c '! grep -qE "^(start|restart|enable --now)" "$0"' "$H/systemctl.log"
