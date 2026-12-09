@@ -1,3 +1,5 @@
+# Vendored from kodustech/kodus-ai@0765964dfb (sec/all) apps/runtime-cell/deploy/docker-gvisor/kodus-cell-reaper.timer.
+# Re-sync with scripts/runtime/sync-from-kodus-ai.sh; do not edit by hand.
 [Unit]
 Description=Run the Kody Runtime docker-gvisor reaper every minute
 

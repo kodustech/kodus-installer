@@ -1,6 +1,10 @@
+# Vendored from kodustech/kodus-ai@0765964dfb (sec/all) apps/runtime-cell/deploy/docker-gvisor/kodus-cell.target.
+# Re-sync with scripts/runtime/sync-from-kodus-ai.sh; do not edit by hand.
 # The cell's units together: `systemctl restart kodus-cell.target` restarts
 # the injector, the egress and the agent in that order (the agent waits for
 # the egress's alert feed before it takes work).
+# No placeholders. kodus-installer vendors this file as is
+# (sync-from-kodus-ai.sh).
 [Unit]
 Description=Kody Runtime cell (injector, egress, agent)
 Documentation=https://github.com/kodustech/kodus-installer/blob/main/docs/runtime.md

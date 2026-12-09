@@ -3,12 +3,14 @@
 # Tests scripts/runtime/cell-host.sh in a throwaway Ubuntu container: nothing
 # is installed on the machine that runs it, and the container never sees this
 # machine's Docker (a stub answers `docker info`).
-#   - the profile checks: a Docker without runsc and a host without /dev/kvm
+#   - the host checks: a Docker without runsc
 #     each fail naming that requirement; kubernetes names what it misses;
-#   - a dry run of `install --profile docker-gvisor`: gVisor's archive
+#   - a dry run of `install`: gVisor's archive
 #     downloaded and checked against the pinned SHA-512 (a corrupted one is
 #     refused), runsc unpacked and run, the cell's PKI, config and units
-#     written, the units accepted by systemd-analyze;
+#     staged under --dry-run-dir and nothing written on the host; the staged
+#     tree is then copied to / as a real install would leave it, and the
+#     units are accepted by systemd-analyze;
 #   - the real cell release binaries (--cell-bin-dir) take the generated
 #     config and flags: the agent refuses to start for the missing runsc, the
 #     egress and the injector start with the units' arguments and serve TLS
@@ -32,9 +34,11 @@ fi
 
 # --- inside the container ---------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive
+# The test hooks below (KODUS_CELL_*, KODUS_RUNTIME_*) hold only in test mode.
+export KODUS_RUNTIME_TEST_MODE=1
 apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends curl ca-certificates openssl bzip2 systemd jq >/dev/null 2>&1
-mkdir -p /tmp/cp && (cd /installer && tar -cf - --exclude ./runtime/state .) | tar -C /tmp/cp -xf -
+mkdir -p /tmp/cp && (cd /installer && tar -cf - --exclude ./runtime/state .) | tar -C /tmp/cp --no-same-owner -xf -
 CH=/tmp/cp/scripts/runtime/cell-host.sh
 
 # A docker that answers like a rootful Engine 27 whose runtimes are STUB_RUNTIMES.
@@ -74,19 +78,15 @@ fails_with() { # the command exits non-zero and its output holds every TEXT
     local out rc=0
     out=$("${@:2}" 2>&1) || rc=$?
     [ "$rc" != 0 ] || { echo "exit 0, expected a failure"; printf '%s\n' "$out"; return 1; }
-    printf '%s\n' "$out" | grep -qF -- "$1" || { printf 'no "%s" in:\n%s\n' "$1" "$out"; return 1; }
+    printf '%s\n' "$out" | grep -F -- "$1" >/dev/null || { printf 'no "%s" in:\n%s\n' "$1" "$out"; return 1; }
 }
 has() { grep -qF -- "$1" "$2" || { echo "no \"$1\" in $2"; cat "$2"; return 1; }; }
 
 echo "== profile checks"
-t "docker-gvisor without runsc fails naming runsc" fails_with 'missing  runsc is not registered as a Docker runtime named "runsc"' $CH check --profile docker-gvisor
-t "docker-firecracker without /dev/kvm fails naming /dev/kvm" fails_with "missing  /dev/kvm is missing: the firecracker backend needs KVM" $CH check --profile docker-firecracker
-t "docker-firecracker names the unreleased backend" fails_with "has no firecracker backend (phase P2)" $CH check --profile docker-firecracker
-t "docker-firecracker names the unpublished microVM kit" fails_with "the microVM kit (firecracker + jailer" $CH check --profile docker-firecracker
-t "kubernetes names kubectl" fails_with "kubectl is not installed" $CH check --profile kubernetes
-t "docker-gvisor with runsc registered passes the runsc check" sh -c "STUB_RUNTIMES='{\"runc\":{},\"runsc\":{\"path\":\"/usr/local/bin/runsc\"}}' $CH check --profile docker-gvisor | grep -q 'ok       runsc registered'"
-t "rootless Docker is refused" sh -c "cp /opt/stub/docker /opt/stub/docker-rootless && sed -i 's/name=cgroupns/name=rootless/' /opt/stub/docker-rootless && KODUS_CELL_DOCKER=/opt/stub/docker-rootless $CH check --profile docker-gvisor | grep -q 'Docker runs rootless'"
-t "no systemd is refused" sh -c "KODUS_CELL_SYSTEMD_RUN=/nonexistent $CH check --profile docker-gvisor | grep -q 'systemd is not running'"
+t "docker-gvisor without runsc fails naming runsc" fails_with 'missing  runsc is not registered as a Docker runtime named "runsc"' $CH check
+t "docker-gvisor with runsc registered passes the runsc check" sh -c "STUB_RUNTIMES='{\"runc\":{},\"runsc\":{\"path\":\"/usr/local/bin/runsc\"}}' $CH check | grep -q 'ok       runsc registered'"
+t "rootless Docker is refused" sh -c "cp /opt/stub/docker /opt/stub/docker-rootless && sed -i 's/name=cgroupns/name=rootless/' /opt/stub/docker-rootless && KODUS_CELL_DOCKER=/opt/stub/docker-rootless $CH check | grep -q 'Docker runs rootless'"
+t "no systemd is refused" sh -c "KODUS_CELL_SYSTEMD_RUN=/nonexistent $CH check | grep -q 'systemd is not running'"
 
 echo "== control-plane bundle"
 cp /tmp/cp/.env.example /tmp/cp/.env
@@ -98,10 +98,11 @@ t "generate.sh refuses the default evidence URL for a dotted hub host" fails_wit
 t "generate.sh refuses an evidence URL to an IP address" fails_with "never an IP" /tmp/cp/scripts/runtime/generate.sh --hub-host hub.example.internal --openbao-host 10.20.30.40 --evidence-url https://10.20.30.41
 t "generate.sh refuses http to a dotted name" fails_with "http://<one-label name> only" /tmp/cp/scripts/runtime/generate.sh --hub-host hub.example.internal --openbao-host 10.20.30.40 --evidence-url http://evidence.example.internal:3420
 t "a refused evidence URL writes no state" test ! -e /tmp/cp/runtime/state/settings.env
-t "the default evidence URL holds for a one-label hub host" sh -c 'KODUS_RUNTIME_STATE=/tmp/state-one-label /tmp/cp/scripts/runtime/generate.sh --hub-host kodus-hub --openbao-host 10.20.30.40 >/dev/null && grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420 /tmp/state-one-label/settings.env'
+t "the default evidence URL holds for a one-label hub host (plain HTTP, said so)" sh -c 'KODUS_RUNTIME_STATE=/tmp/state-one-label /tmp/cp/scripts/runtime/generate.sh --hub-host kodus-hub --openbao-host 10.20.30.40 --evidence-insecure-http >/dev/null 2>&1 && grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=http://kodus-hub:3420 /tmp/state-one-label/settings.env'
 t "generate.sh as root" /tmp/cp/scripts/runtime/generate.sh --hub-host hub.example.internal --openbao-host 10.20.30.40 --evidence-url https://runtime-evidence.example.internal
 t "the evidence URL given is the one kept" grep -qx RUNTIME_EVIDENCE_PUBLIC_URL=https://runtime-evidence.example.internal /tmp/cp/runtime/state/settings.env
-t "state owned by uid 1000" sh -c '[ "$(stat -c %u /tmp/cp/runtime/state/secrets.env)" = 1000 ]'
+t "state owned by root" sh -c '[ "$(stat -c %u /tmp/cp/runtime/state/secrets.env)" = 0 ]'
+t "the cell-host bundle holds no OpenBao credential" sh -c '! ls /tmp/cp/runtime/state/cell-host | grep -E "role-id|secret-id"'
 BUNDLE=/tmp/cp/runtime/state/cell-host
 
 echo "== install --dry-run (docker-gvisor)"
@@ -113,14 +114,18 @@ if [ -d /cellbin ]; then BIN_ARGS=(--cell-bin-dir /cellbin); else
     mkdir -p /tmp/fakebin && for b in cell egress injector observer reaper; do printf '#!/bin/sh\nexit 0\n' >/tmp/fakebin/$b; chmod 755 /tmp/fakebin/$b; done
     BIN_ARGS=(--cell-bin-dir /tmp/fakebin)
 fi
-t "install --dry-run succeeds" sh -c "$CH install --profile docker-gvisor --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/install.log 2>&1"
+t "install --dry-run succeeds" sh -c "$CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run --dry-run-dir /tmp/dry >/tmp/install.log 2>&1"
 sed "s/^/      | /" /tmp/install.log | head -60
 t "gVisor archive verified against the pin" has "SHA-512 verified" /tmp/install.log
-t "runsc registered with Docker, applying the containers' seccomp profile (dry run)" has "[dry-run] /usr/local/bin/runsc install --runtime runsc -- --oci-seccomp" /tmp/install.log
+t "runsc registered with Docker, applying the containers' seccomp profile (dry run)" has "[dry-run] /tmp/dry/usr/local/bin/runsc install --runtime runsc -- --oci-seccomp" /tmp/install.log
 t "Docker reloaded, not restarted (dry run)" has "[dry-run] systemctl reload docker" /tmp/install.log
 t "cell register with the token in the env and the token's topology" has "[dry-run] KODUS_CELL_REGISTRATION_TOKEN=<token> /opt/kodus-cell/current/bin/cell register -hub https://hub.example.internal:3410 -ca /etc/kodus/cell/hub-ca.pem -out /etc/kodus/cell/identity" /tmp/install.log
-t "no --profile: the host's profile, docker-gvisor without KVM, and says why" sh -c "$CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run 2>&1 | grep -q 'Profile: docker-gvisor (no usable /dev/kvm)'"
 t "units enabled and started (dry run)" has "[dry-run] systemctl restart kodus-cell.target" /tmp/install.log
+t "kodus-cell.slice is never enabled or started on its own (dry run)" sh -c '! grep "^\[dry-run\] systemctl .*kodus-cell.slice" /tmp/install.log'
+t "the dry run wrote nothing on the host" sh -c 'for p in /etc/kodus /opt/kodus-cell /var/lib/kodus-cell /usr/local/bin/runsc /usr/local/bin/gvisor-bin /etc/systemd/system/kodus-cell.service; do test ! -e $p || { echo "$p written"; exit 1; }; done'
+t "the dry run staged what install would write" test -s /tmp/dry/etc/kodus/cell/cell.env
+# From here on the host holds what a real install would have written.
+cp -a /tmp/dry/. /
 t "runsc runs" sh -c '/usr/local/bin/runsc --version | grep -q "release-20261026.0"'
 t "containerd shim installed" test -x /usr/local/bin/containerd-shim-runsc-v1
 # runsc runs its sidecars (gvisor_sentry, the kernel, among them) from
@@ -129,28 +134,28 @@ t "containerd shim installed" test -x /usr/local/bin/containerd-shim-runsc-v1
 t "gVisor's sidecars installed next to runsc, from the pinned archive" sh -c 'test -x /usr/local/bin/gvisor-bin/gvisor_sentry && test -x /usr/local/bin/gvisor-bin/runsc-metric-server && [ "$(stat -c %a /usr/local/bin/gvisor-bin)" = 755 ]'
 printf 'not the archive' >/tmp/bad.tar.bz2
 t "a corrupted gVisor archive is refused" fails_with "does not match the SHA-512 pinned in runtime/gvisor.tsv" \
-    $CH install --profile docker-gvisor --bundle $BUNDLE "${BIN_ARGS[@]}" --min-free-gb 1 --gvisor-archive /tmp/bad.tar.bz2 --dry-run
+    $CH install --bundle $BUNDLE "${BIN_ARGS[@]}" --min-free-gb 1 --gvisor-archive /tmp/bad.tar.bz2 --dry-run --dry-run-dir /tmp/dry-bad
 
 echo "== what install wrote"
-for u in kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell-reaper.service kodus-cell-reaper.timer kodus-cell-update-watch.service kodus-cell-update-watch.timer; do
+for u in kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service kodus-cell.target kodus-cell.slice kodus-cell-reaper.service kodus-cell-reaper.timer; do
     t "unit $u" test -s /etc/systemd/system/$u
 done
-t "units name the real docker path" sh -c '! grep -l @DOCKER@ /etc/systemd/system/kodus-cell-*.service && grep -q "ExecStart=/usr/bin/docker start -a" /etc/systemd/system/kodus-cell-egress.service'
+t "units name the real docker path, no placeholder left" sh -c '! grep -lE "@[A-Z_]+@" /etc/systemd/system/kodus-cell* && grep -q "ExecStart=/usr/bin/docker start -a" /etc/systemd/system/kodus-cell-egress.service'
+t "the agent, egress and injector run in kodus-cell.slice" sh -c 'for u in kodus-cell kodus-cell-egress kodus-cell-injector; do grep -qx Slice=kodus-cell.slice /etc/systemd/system/$u.service || exit 1; done'
+t "the egress and the injector run as uid 65532 with no capability, and own their config" sh -c 'for u in egress injector; do U=/etc/systemd/system/kodus-cell-$u.service; grep -qF -- "--user 65532:65532 --cap-drop ALL --security-opt no-new-privileges" $U && grep -q "chown -R 65532:65532 .*/etc/kodus/cell/$u" $U || exit 1; done'
 t "reaper runs the binary the release ships (not /usr/local/bin/kodus-reaper)" has "ExecStart=/opt/kodus-cell/current/bin/reaper -once" /etc/systemd/system/kodus-cell-reaper.service
 t "reaper binary exists at that path" test -x /opt/kodus-cell/current/bin/reaper
 printf '[Unit]\nDescription=stub\n[Service]\nExecStart=/bin/true\n' >/etc/systemd/system/docker.service
-t "systemd-analyze verify accepts the units" sh -c 'cd /etc/systemd/system && systemd-analyze verify kodus-cell.target kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service kodus-cell-reaper.service kodus-cell-reaper.timer'
-# The watch runs previous/bin/cell, which exists once an update made one.
-t "systemd-analyze verify accepts the update watch" sh -c 'ln -sfn "$(readlink /opt/kodus-cell/current)" /opt/kodus-cell/previous && cd /etc/systemd/system && systemd-analyze verify kodus-cell-update-watch.service kodus-cell-update-watch.timer; rc=$?; rm -f /opt/kodus-cell/previous; exit $rc'
+t "systemd-analyze verify accepts the units" sh -c 'cd /etc/systemd/system && systemd-analyze verify kodus-cell.target kodus-cell.slice kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service kodus-cell-reaper.service kodus-cell-reaper.timer'
 t "cell.yaml: the hub verified with the hub CA, the enforcers with the cell-local CA" sh -c 'grep -q "hubUrl: wss://hub.example.internal:3410/cells" /etc/kodus/cell/cell.yaml && grep -qx "  ca: /etc/kodus/cell/identity/ca.pem" /etc/kodus/cell/cell.yaml && grep -qx "  localCa: /etc/kodus/cell/local-ca.pem" /etc/kodus/cell/cell.yaml'
 t "no single trust bundle of both CAs is written" test ! -e /etc/kodus/cell/trust.pem
 spki() { openssl x509 -in "$1" -noout -pubkey | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1; }
 t "hub CA, cell-local CA and injector CA are three different keys" sh -c "[ \$(printf '%s\n' $(spki /etc/kodus/cell/identity/ca.pem) $(spki /etc/kodus/cell/local-ca.pem) $(spki /etc/kodus/cell/injector/cell-ca.pem) | sort -u | wc -l) = 3 ]"
 t "egress and injector trust the hub's issuer for the agent" sh -c 'cmp /etc/kodus/cell/egress/ca.pem /etc/kodus/cell/identity/issuer.pem && cmp /etc/kodus/cell/injector/ca.pem /etc/kodus/cell/identity/issuer.pem'
 t "egress certificate chains to the cell-local CA" openssl verify -CAfile /etc/kodus/cell/local-ca.pem /etc/kodus/cell/egress/cert.pem
-t "injector holds the OpenBao AppRole, 0600" sh -c '[ "$(stat -c %a /etc/kodus/cell/injector/openbao-injector-secret-id)" = 600 ]'
+t "the injector holds no OpenBao AppRole (the hub mints a token per claim), only OpenBao's CA" sh -c '! ls /etc/kodus/cell/injector | grep -E "role-id|secret-id" && test -s /etc/kodus/cell/injector/openbao-ca.pem'
 t "private keys are 0600" sh -c '! find /etc/kodus/cell -name "*.key*" ! -perm 600 | grep -q .'
-t "cell.env names OpenBao for the injector" has "-openbao-addr https://10.20.30.40:8200" /etc/kodus/cell/cell.env
+t "cell.env names OpenBao for the injector, with no AppRole" sh -c 'grep -qF -- "-openbao-addr https://10.20.30.40:8200 -openbao-ca /etc/kodus/injector/openbao-ca.pem" /etc/kodus/cell/cell.env && ! grep -q "role-id-file" /etc/kodus/cell/cell.env'
 t "cell.env pins the sandbox and builder images by digest" sh -c 'grep -q "gvisor-sandbox-image example.invalid/kodus-runtime-sandbox@sha256:" /etc/kodus/cell/cell.env && grep -q "gvisor-builder-image example.invalid/kodus-runtime-builder@sha256:" /etc/kodus/cell/cell.env'
 t "cell.env names the enforcers network the egress reaches the injector on" sh -c 'grep -qx ENFORCERS_SUBNET=10.214.0.0/29 /etc/kodus/cell/cell.env && grep -qx EGRESS_ENFORCER_IP=10.214.0.2 /etc/kodus/cell/cell.env && grep -qx INJECTOR_ENFORCER_IP=10.214.0.3 /etc/kodus/cell/cell.env'
 t "the injector listens on that network and trusts the egress's address only" sh -c 'U=/etc/systemd/system/kodus-cell-injector.service; grep -qF -- "-listen \${INJECTOR_ENFORCER_IP}:8443 -trusted-proxies \${EGRESS_ENFORCER_IP}" $U && grep -qF "network connect --ip \${INJECTOR_ENFORCER_IP} kodus-cell-enforcers kodus-cell-injector" $U && grep -q "ExecStart=/usr/bin/docker start -a kodus-cell-injector" $U'
@@ -172,6 +177,10 @@ if [ -d /cellbin ]; then
     openssl x509 -req -in /tmp/c.csr -CA $I/issuer.pem -CAkey $I/.dry-ca.key -CAcreateserial -days 1 -extfile /tmp/c.ext -out $I/cert.pem 2>/dev/null
     # shellcheck source=/dev/null
     set -a && . /etc/kodus/cell/cell.env && set +a
+    # The dry run built no observer image (the docker here is a stub), so its
+    # tag is not resolved to an image id as a real install does (pinned), and
+    # the cell refuses a tag: an id in its place.
+    CELL_ARGS=$(printf '%s' "$CELL_ARGS" | sed -E "s#-gvisor-observer-image kodus-cell-observer:[^ ]+#-gvisor-observer-image sha256:$(printf '%064d' 3)#")
     # The docker -v mounts of the units, as paths on this container.
     ln -sfn /etc/kodus/cell/egress /etc/kodus/egress
     ln -sfn /etc/kodus/cell/injector /etc/kodus/injector
@@ -208,14 +217,17 @@ fi
 
 echo "== upgrade"
 R='{"runc":{},"runsc":{"path":"/usr/local/bin/runsc"}}'
-t "a registered runsc of the pinned release without gvisor-bin/ is reinstalled" sh -c "rm -rf /usr/local/bin/gvisor-bin && STUB_RUNTIMES='$R' $CH install --profile docker-gvisor --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/reinstall.log 2>&1 && grep -q 'gvisor-bin/ is missing' /tmp/reinstall.log && test -x /usr/local/bin/gvisor-bin/gvisor_sentry"
-t "install --sandbox-memory-mb refuses a size that is not a number" sh -c "! STUB_RUNTIMES='$R' $CH install --profile docker-gvisor --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --sandbox-memory-mb 4g --dry-run >/tmp/badsize.log 2>&1 && grep -q 'sandbox-memory-mb 4g: a whole number' /tmp/badsize.log"
-t "install --egress-allow sets the allow-list" sh -c "STUB_RUNTIMES='$R' $CH install --profile docker-gvisor --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --egress-allow registry.example.com --sandbox-memory-mb 4096 --sandbox-cpus 3 --dry-run >/dev/null && grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /etc/kodus/cell/cell.env"
-t "install --sandbox-memory-mb/--sandbox-cpus size the cell's sandboxes" sh -c 'grep -qx KODUS_CELL_SANDBOX_MEMORY_MB=4096 /etc/kodus/cell/cell.env && grep -qx KODUS_CELL_SANDBOX_CPUS=3 /etc/kodus/cell/cell.env && grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /etc/kodus/cell/cell.env'
-t "upgrade --dry-run succeeds" sh -c "STUB_RUNTIMES='$R' $CH upgrade ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/upgrade.log 2>&1 || { tail -20 /tmp/upgrade.log; exit 1; }"
-t "upgrade keeps the allow-list" sh -c "grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /etc/kodus/cell/cell.env && grep -q 'egress-allow registry.example.com' /etc/kodus/cell/cell.env && grep -q '\[dry-run\] systemctl restart kodus-cell.target' /tmp/upgrade.log"
-t "upgrade keeps the sandbox size" sh -c 'grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /etc/kodus/cell/cell.env'
-t "each release keeps the settings it ran with" sh -c 'test -s "$(readlink /opt/kodus-cell/current)/cell.env"'
+t "a registered runsc of the pinned release without gvisor-bin/ is reinstalled" sh -c "rm -rf /usr/local/bin/gvisor-bin && STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --dry-run --dry-run-dir /tmp/dry2 >/tmp/reinstall.log 2>&1 && grep -q 'gvisor-bin/ is missing' /tmp/reinstall.log && test -x /tmp/dry2/usr/local/bin/gvisor-bin/gvisor_sentry && test ! -e /usr/local/bin/gvisor-bin"
+t "install --sandbox-memory-mb refuses a size that is not a number" sh -c "! STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --sandbox-memory-mb 4g --dry-run >/tmp/badsize.log 2>&1 && grep -q 'sandbox-memory-mb 4g: a whole number' /tmp/badsize.log"
+t "install --egress-allow sets the allow-list" sh -c "STUB_RUNTIMES='$R' $CH install --bundle $BUNDLE ${BIN_ARGS[*]} --min-free-gb 1 --egress-allow registry.example.com --sandbox-memory-mb 4096 --sandbox-cpus 3 --dry-run --dry-run-dir /tmp/dry3 >/dev/null && grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /tmp/dry3/etc/kodus/cell/cell.env"
+t "install --sandbox-memory-mb/--sandbox-cpus size the cell's sandboxes" sh -c 'grep -qx KODUS_CELL_SANDBOX_MEMORY_MB=4096 /tmp/dry3/etc/kodus/cell/cell.env && grep -qx KODUS_CELL_SANDBOX_CPUS=3 /tmp/dry3/etc/kodus/cell/cell.env && grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /tmp/dry3/etc/kodus/cell/cell.env'
+cp -a /tmp/dry3/. /
+cp /etc/kodus/cell/cell.env /tmp/cell.env.before
+t "upgrade --dry-run succeeds" sh -c "STUB_RUNTIMES='$R' $CH upgrade ${BIN_ARGS[*]} --min-free-gb 1 --dry-run --dry-run-dir /tmp/dry4 >/tmp/upgrade.log 2>&1 || { tail -20 /tmp/upgrade.log; exit 1; }"
+t "upgrade --dry-run leaves the installed cell.env" cmp /tmp/cell.env.before /etc/kodus/cell/cell.env
+t "upgrade keeps the allow-list" sh -c "grep -qx KODUS_CELL_EGRESS_ALLOW=registry.example.com /tmp/dry4/etc/kodus/cell/cell.env && grep -q 'egress-allow registry.example.com' /tmp/dry4/etc/kodus/cell/cell.env && grep -q '\[dry-run\] systemctl restart kodus-cell.target' /tmp/upgrade.log"
+t "upgrade keeps the sandbox size" sh -c 'grep -q -- "-sandbox-memory-mb 4096 -sandbox-cpus 3" /tmp/dry4/etc/kodus/cell/cell.env'
+t "each release keeps the settings it ran with" sh -c 'test -s "/tmp/dry4$(readlink /tmp/dry4/opt/kodus-cell/current)/cell.env"'
 
 echo "== backup and uninstall"
 t "backup writes the identity and config" sh -c "$CH backup --out /tmp/cell-backup.tgz && tar -tzf /tmp/cell-backup.tgz | grep -q etc/kodus/cell/identity/issuer.pem"
@@ -226,16 +238,17 @@ t "nothing removed by the dry run" test -s /etc/kodus/cell/cell.yaml
 
 echo "== install --fleet-bootstrap --dry-run (a cell base: installed, never enrolled)"
 rm -rf /etc/kodus /opt/kodus-cell /etc/systemd/system/kodus-cell*
-t "fleet install --dry-run succeeds" sh -c "STUB_RUNTIMES='$R' $CH install --profile docker-gvisor --fleet-bootstrap /tmp/kodus-enroll.json ${BIN_ARGS[*]} --min-free-gb 1 --dry-run >/tmp/fleet.log 2>&1 || { tail -20 /tmp/fleet.log; exit 1; }"
+t "fleet install --dry-run succeeds" sh -c "STUB_RUNTIMES='$R' $CH install --fleet-bootstrap /tmp/kodus-enroll.json ${BIN_ARGS[*]} --min-free-gb 1 --dry-run --dry-run-dir /tmp/dry-fleet >/tmp/fleet.log 2>&1 || { tail -20 /tmp/fleet.log; exit 1; }"
 t "it registers nothing" sh -c '! grep -q "cell register" /tmp/fleet.log'
 t "it starts nothing (units enabled for the next boot)" sh -c '! grep -qE "restart|start " /tmp/fleet.log && grep -q "\[dry-run\] systemctl enable kodus-cell-enroll.service kodus-cell.target" /tmp/fleet.log'
-t "no identity, no certificate, no local key, no cell id" sh -c '[ ! -e /etc/kodus/cell/identity ] && [ ! -e /etc/kodus/cell/local-ca.pem ] && [ ! -e /etc/kodus/cell/policy.key.pem ] && grep -qx CELL_ID= /etc/kodus/cell/cell.env'
-t "cell.yaml has no hub until it enrolls" has "hubUrl: wss://not-enrolled.invalid/cells" /etc/kodus/cell/cell.yaml
-t "no OpenBao AppRole on the image" sh -c '! grep -q openbao /etc/kodus/cell/cell.env && [ ! -e /etc/kodus/cell/injector ]'
-t "the enroll unit and the drop-ins are written" sh -c 'grep -q "register -bootstrap /tmp/kodus-enroll.json -out /etc/kodus/cell/identity" /etc/systemd/system/kodus-cell-enroll.service && for u in kodus-cell-injector kodus-cell-egress kodus-cell; do test -s /etc/systemd/system/$u.service.d/10-fleet-enroll.conf || exit 1; done'
-t "the host keeps a copy of the script for the enroll unit and seal" test -x /opt/kodus-cell/host/cell-host.sh
-t "systemd-analyze verify accepts the enroll unit and the waiting units" sh -c 'cd /etc/systemd/system && systemd-analyze verify kodus-cell-enroll.service kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service 2>&1 | grep -v "^$" | grep -iE "kodus-cell-enroll|10-fleet" ; ! systemd-analyze verify kodus-cell-enroll.service 2>&1 | grep -qiE "unknown (key|section)|failed to parse|syntax"'
-t "fleet install refuses a bundle" fails_with "no --bundle, --token-file" $CH install --profile docker-gvisor --fleet-bootstrap /tmp/kodus-enroll.json --bundle $BUNDLE --dry-run
+t "no identity, no certificate, no local key, no cell id" sh -c '[ ! -e /tmp/dry-fleet/etc/kodus/cell/identity ] && [ ! -e /tmp/dry-fleet/etc/kodus/cell/local-ca.pem ] && [ ! -e /tmp/dry-fleet/etc/kodus/cell/policy.key.pem ] && grep -qx CELL_ID= /tmp/dry-fleet/etc/kodus/cell/cell.env'
+t "cell.yaml has no hub until it enrolls" has "hubUrl: wss://not-enrolled.invalid/cells" /tmp/dry-fleet/etc/kodus/cell/cell.yaml
+t "no OpenBao AppRole on the image" sh -c '! grep -q openbao /tmp/dry-fleet/etc/kodus/cell/cell.env && [ ! -e /tmp/dry-fleet/etc/kodus/cell/injector ]'
+t "the enroll unit and the drop-ins are written" sh -c 'grep -q "register -bootstrap /tmp/kodus-enroll.json -out /etc/kodus/cell/identity" /tmp/dry-fleet/etc/systemd/system/kodus-cell-enroll.service && for u in kodus-cell-injector kodus-cell-egress kodus-cell; do test -s /tmp/dry-fleet/etc/systemd/system/$u.service.d/10-fleet-enroll.conf || exit 1; done'
+t "nothing written on the host" sh -c '[ ! -e /etc/kodus/cell ] && [ ! -e /opt/kodus-cell ] && [ ! -e /etc/systemd/system/kodus-cell-enroll.service ]'
+t "the host keeps a copy of the script for the enroll unit and seal" test -x /tmp/dry-fleet/opt/kodus-cell/host/cell-host.sh
+t "systemd-analyze verify accepts the enroll unit and the waiting units" sh -c 'cd /tmp/dry-fleet/etc/systemd/system && systemd-analyze verify kodus-cell-enroll.service kodus-cell.service kodus-cell-egress.service kodus-cell-injector.service 2>&1 | grep -v "^$" | grep -iE "kodus-cell-enroll|10-fleet" ; ! systemd-analyze verify kodus-cell-enroll.service 2>&1 | grep -qiE "unknown (key|section)|failed to parse|syntax"'
+t "fleet install refuses a bundle" fails_with "no --bundle, --token-file" $CH install --fleet-bootstrap /tmp/kodus-enroll.json --bundle $BUNDLE --dry-run
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

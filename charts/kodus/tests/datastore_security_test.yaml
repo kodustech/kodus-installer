@@ -1,0 +1,36 @@
+suite: bundled datastore pod security context
+# With fsGroupChangePolicy Always (the Kubernetes default) a kubelet restart
+# re-chmods the RabbitMQ cookie to 0660 and the readiness probe fails until the
+# pod is recreated.
+templates:
+  - templates/datastores/bundled-postgres.yaml
+  - templates/datastores/bundled-mongodb.yaml
+  - templates/datastores/bundled-rabbitmq.yaml
+release:
+  name: kodus
+tests:
+  - it: sets fsGroup 999 with OnRootMismatch on every bundled store
+    documentSelector:
+      path: kind
+      value: StatefulSet
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 999
+      - equal:
+          path: spec.template.spec.securityContext.fsGroupChangePolicy
+          value: OnRootMismatch
+
+  - it: leaves fsGroup and its change policy to the SCC on OpenShift
+    documentSelector:
+      path: kind
+      value: StatefulSet
+      matchMany: true
+    set:
+      platform: openshift
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroup
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroupChangePolicy

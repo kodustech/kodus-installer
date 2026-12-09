@@ -19,6 +19,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 CH="$HERE/cell-host.sh"
 U="$HERE/../../runtime/cell/systemd"
 TMP=$(mktemp -d)
+# The KODUS_CELL_* hooks below hold only in test mode (lib.sh rt_hook).
+export KODUS_RUNTIME_TEST_MODE=1
 trap 'rm -rf "${TMP:?}"' EXIT
 
 pass=0 fail=0
@@ -125,7 +127,7 @@ t "cell.env, the reaper's env and the release's copy name the cell" sh -c 'cd "$
 t "the local PKI is made on this host, chained as install does" sh -c 'cd "$0/etc/kodus/cell" && openssl verify -CAfile local-ca.pem egress/cert.pem >/dev/null && test -s policy.key.pem && cmp egress/ca.pem identity/issuer.pem && openssl x509 -in observer-client-cert.pem -noout -subject | grep -q cell-fleet-1' "$H"
 t "the cell's units may start: ready marker written" test -e "$H/etc/kodus/cell/fleet-ready"
 t "the hub address file is gone" test ! -e "$H/etc/kodus/cell/fleet-hub-url"
-t "the timers are enabled and started without blocking" sh -c 'grep -qx "enable kodus-cell-reaper.timer kodus-cell-update-watch.timer" "$0" && grep -qx "start --no-block kodus-cell-reaper.timer kodus-cell-update-watch.timer" "$0"' "$H/systemctl.log"
+t "the reaper timer is enabled and started without blocking" sh -c 'grep -qx "enable kodus-cell-reaper.timer" "$0" && grep -qx "start --no-block kodus-cell-reaper.timer" "$0"' "$H/systemctl.log"
 t "fleet-finish without an identity is refused" sh -c 'new=$(mktemp -d); mkdir -p "$new/etc/kodus/cell"; ! KODUS_CELL_ROOT="$new" "$0" fleet-finish 2>&1 | grep -q "enrolled"' "$CH"
 
 echo "== an enrolled host's enroll unit is a no-op"
@@ -174,7 +176,7 @@ t "the cell id is gone from every copy of the settings" sh -c 'cd "$0" && grep -
 t "the hub is the placeholder again" has "hubUrl: wss://not-enrolled.invalid/cells" "$H/etc/kodus/cell/cell.yaml"
 t "the release, its binary and the config stay" sh -c 'cd "$0" && test -x opt/kodus-cell/releases/r1-aaaaaaaaaaaa/bin/cell && [ "$(readlink opt/kodus-cell/current)" = /opt/kodus-cell/releases/r1-aaaaaaaaaaaa ] && test -s etc/kodus/cell/cell.yaml && test -x opt/kodus-cell/host/cell-host.sh' "$H"
 t "gVisor and the work directory stay" sh -c 'cd "$0" && test -e usr/local/bin/runsc && test -d usr/local/bin/gvisor-bin && test -e var/lib/kodus-cell/state/bakes/catalog' "$H"
-t "the cell is stopped and the timers disabled" sh -c 'grep -q "^stop .*kodus-cell.target" "$0" && grep -q "^disable kodus-cell-update-watch.timer kodus-cell-reaper.timer" "$0"' "$H/systemctl.log"
+t "the cell is stopped and the reaper timer disabled" sh -c 'grep -q "^stop .*kodus-cell.target" "$0" && grep -qx "disable kodus-cell-reaper.timer" "$0"' "$H/systemctl.log"
 t "the units stay, so the host enrolls at first boot" sh -c 'test -s "$0/etc/systemd/system/kodus-cell-enroll.service" && test -s "$0/etc/systemd/system/kodus-cell.service.d/10-fleet-enroll.conf"' "$H"
 t "a sealed host's enroll unit runs" not cond_skips "$H"
 t "seal twice is fine" ch seal

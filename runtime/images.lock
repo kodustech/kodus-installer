@@ -4,7 +4,8 @@
 #   release    a `product` (control plane) or `cell_release` value of
 #              compatibility.tsv; `any` for pins that do not move with a release
 #   component  hub | worker | openbao | cell | builder | sandbox | browser |
-#              holder | helper | registry | microvm-kit
+#              holder | helper | registry | microvm-kit | psql (runtime-init:
+#              the bundled Postgres's image, which it runs psql from)
 #   reference  registry/repository@sha256:<digest>, or `-` when no digest exists
 #   status     published (pullable from the registry named) | unpublished
 #              (the digest is known or not, but no registry holds it yet)
@@ -32,4 +33,5 @@ unreleased	microvm-kit	-	unpublished
 any	openbao	docker.io/openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f	published
 any	registry	docker.io/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c	published
 any	holder	docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc	published
+any	psql	docker.io/pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f	published
 any	helper	docker.io/library/busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662	published
