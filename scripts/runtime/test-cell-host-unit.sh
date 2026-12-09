@@ -761,6 +761,33 @@ test_drain_rechecks_right_before_the_restart() {
     hasnt "restart kodus-cell.target" "$H/systemctl.log"
 }
 
+# A VM with no systemd whose units run under kodus hostinit (an agent37 host):
+# its control socket stands for systemd; neither present is refused.
+test_check_takes_kodus_hostinit_for_systemd() {
+    new_host
+    rmdir "$H/systemd-run"
+    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$H/hostinit.sock"
+    export KODUS_CELL_HOSTINIT_SOCKET=$H/hostinit.sock
+    load check
+    MISSING=() WARNINGS=() OKS=()
+    check_systemd
+    printf '%s\n' ${MISSING[@]+"${MISSING[@]}"} >"$H/missing"
+    hasnt "systemd is not running" "$H/missing"
+    printf '%s\n' "${OKS[@]}" >"$H/oks"
+    has "kodus hostinit" "$H/oks"
+}
+
+test_check_refuses_a_host_with_neither_systemd_nor_hostinit() {
+    new_host
+    rmdir "$H/systemd-run"
+    export KODUS_CELL_HOSTINIT_SOCKET=$H/absent.sock
+    load check
+    MISSING=() WARNINGS=() OKS=()
+    check_systemd
+    printf '%s\n' ${MISSING[@]+"${MISSING[@]}"} >"$H/missing"
+    has "systemd is not running" "$H/missing"
+}
+
 # --- runner ------------------------------------------------------------------
 if [ "${1:-}" = --run ]; then
     # A test removes the host it made; a child step (child) leaves it.

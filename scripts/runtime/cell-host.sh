@@ -106,8 +106,8 @@
 #
 # Test hooks (honoured only with KODUS_RUNTIME_TEST_MODE=1): KODUS_CELL_ROOT
 # (a prefix for every path written), KODUS_CELL_DOCKER, KODUS_CELL_SYSTEMCTL,
-# KODUS_CELL_CGROUP_ROOT, KODUS_CELL_SYSTEMD_RUN, KODUS_CELL_WAIT_STEP (seconds
-# between looks at the bootstrap file).
+# KODUS_CELL_CGROUP_ROOT, KODUS_CELL_SYSTEMD_RUN, KODUS_CELL_HOSTINIT_SOCKET,
+# KODUS_CELL_WAIT_STEP (seconds between looks at the bootstrap file).
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -119,6 +119,7 @@ DOCKER=$(rt_hook KODUS_CELL_DOCKER docker)
 SYSTEMCTL=$(rt_hook KODUS_CELL_SYSTEMCTL systemctl)
 CGROUP_FS=$(rt_hook KODUS_CELL_CGROUP_ROOT /sys/fs/cgroup)
 SYSTEMD_RUN=$(rt_hook KODUS_CELL_SYSTEMD_RUN /run/systemd/system)
+HOSTINIT_SOCK=$(rt_hook KODUS_CELL_HOSTINIT_SOCKET /run/kodus-hostinit/control.sock)
 WAIT_STEP=$(rt_hook KODUS_CELL_WAIT_STEP 1)
 
 # Real paths (what the units and the config name) and where they are written.
@@ -416,10 +417,19 @@ check_common_linux() {
         # shellcheck disable=SC1091
         ok "distribution $(. /etc/os-release && printf '%s' "${PRETTY_NAME:-$ID}")"
     fi
+    check_systemd
+}
+
+# The units run under systemd, or under kodus hostinit on a VM whose init is
+# not systemd (an agent37 host): it reads the same units and answers
+# systemctl and journalctl, and its control socket says it is running.
+check_systemd() {
     if [ -d "$SYSTEMD_RUN" ]; then
         ok "systemd"
+    elif [ -S "$HOSTINIT_SOCK" ]; then
+        ok "systemd units run by kodus hostinit ($HOSTINIT_SOCK)"
     else
-        miss "systemd is not running ($SYSTEMD_RUN is absent): the cell, egress, injector and reaper run as systemd units"
+        miss "systemd is not running ($SYSTEMD_RUN is absent, and so is kodus hostinit's $HOSTINIT_SOCK): the cell, egress, injector and reaper run as systemd units"
     fi
 }
 
