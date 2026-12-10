@@ -300,11 +300,11 @@ chart leaves `replicas` to it:
 ```bash
 kubectl -n <ns> scale deploy <release>-api <release>-worker \
   <release>-worker-analytics <release>-webhooks --replicas=0
-# and, if enabled: <release>-worker-security-scan --replicas=0
+kubectl -n <ns> scale deploy <release>-worker-security-scan --replicas=0  # if enabled
 helm upgrade <release> ... -n <ns>
 kubectl -n <ns> scale deploy <release>-api <release>-worker \
   <release>-worker-analytics <release>-webhooks --replicas=2   # autoscaling.minReplicas
-# and, if enabled: <release>-worker-security-scan --replicas=1   # its own replicas
+kubectl -n <ns> scale deploy <release>-worker-security-scan --replicas=1  # if enabled; its own replicas
 ```
 
 For an HA cluster, both hosts must always reach the current primary (CNPG's

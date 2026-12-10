@@ -151,6 +151,7 @@ services:
       - ENV=production
       - NODE_ENV=production
       - WORKER_ROLE=security-scan
+      - OBSERVABILITY_MONGO_ENABLED=${OBSERVABILITY_MONGO_ENABLED:-false}
       # Migrations belong to `api` only — see the note on the `worker` service.
       - RUN_MIGRATIONS=false
     # The consumer and each running slice are separate Node heaps; at 2G the
