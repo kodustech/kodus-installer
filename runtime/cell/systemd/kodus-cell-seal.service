@@ -1,0 +1,17 @@
+# Seals a fleet host that is an environment template's setup host, before it is
+# saved as a snapshot (docs/runtime/host-providers.md section 8.2 in kodus-ai).
+# The cell starts it with `systemctl start --no-block` when the hub sends it
+# cell.seal: the seal stops the cell, so it has to run under systemd and outlive
+# the cell process. Never enabled and never part of kodus-cell.target (the seal
+# stops that target); its presence is what tells the cell it is a fleet host.
+# Installed by `cell-host.sh install --fleet-bootstrap`.
+[Unit]
+Description=Kody Runtime cell host seal
+Documentation=https://github.com/kodustech/kodus-installer/blob/main/docs/runtime.md
+After=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/kodus-cell/host/cell-host.sh seal
+TimeoutStartSec=300

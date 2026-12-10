@@ -13,7 +13,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/kodus-doctor-test.XXXXXX")
 trap '[ -n "${KEEP_WORK:-}" ] || rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/bin" "$WORK/install/scripts"
-cp "$ROOT/scripts/doctor.sh" "$ROOT/scripts/doctor-lib.sh" "$WORK/install/scripts/"
+cp "$ROOT/scripts/doctor.sh" "$ROOT/scripts/doctor-lib.sh" "$ROOT/scripts/license-lib.sh" "$WORK/install/scripts/"
 # The env schema check has its own tests; here it must not depend on the host.
 cat > "$WORK/install/scripts/validate-env.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -81,6 +81,8 @@ case "$1" in
         [ "${STUB_PG_DOWN:-}" = "1" ] && exit 1
         case "$*" in
           *pg_isready*) exit 0 ;;
+          *'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAX -F'*)
+            cat >/dev/null; [ -n "${STUB_DB_LICENSE:-}" ] && printf '%s\n' "$STUB_DB_LICENSE"; exit 0 ;;
           *COUNT*) echo 5 ;;
           *) echo 1 ;;
         esac ;;
@@ -447,6 +449,28 @@ if [ "$(printf '%s\n' "$out" | head -1)" = "Reviews: OK" ] && ! printf '%s' "$ou
 else
     fail=$((fail + 1)); echo "FAIL run from another directory"; printf '%s\n' "$out" | sed 's/^/    | /' | head -20
 fi
+
+# Kody Runtime license (scripts/license-lib.sh): synthetic, unsigned keys.
+b64url() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+jwt() { printf '%s.%s.c2ln' "$(b64url '{"alg":"EdDSA"}')" "$(b64url "$1")"; }
+K_RT=$(jwt '{"plan":"enterprise","exp":4102444800}')
+K_ALL=$(jwt '{"plan":"free_byok","features":["all"],"exp":4102444800}')
+K_OLD=$(jwt '{"plan":"enterprise","exp":946684800}')
+EXTRA_NEEDLES=("i Kody Runtime (Teams and Enterprise plans) is not licensed: no license key is set.")
+check "no license key: an i line, verdict unchanged" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK"
+printf 'KODUS_LICENSE_KEY=%s\n' "$K_ALL" >> "$WORK/install/.env"
+EXTRA_NEEDLES=("KODUS_LICENSE_KEY in .env does not run Kody Runtime (plan free_byok")
+ABSENT_NEEDLES=("$K_ALL")
+check "free key: not licensed, key never shown" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK"
+EXTRA_NEEDLES=("Kody Runtime license: key stored in the app for organization 0000aaaa runs Kody Runtime (plan enterprise, expires 2100-01-01).")
+ABSENT_NEEDLES=("$K_RT")
+check "key stored in the app grants it: listed with --verbose, key never shown" 0 "Reviews: OK" DOCTOR_TEST_VERBOSE=1 STUB_APP_TSV="$APP_OK" "STUB_DB_LICENSE=0000aaaa|$K_RT"
+mkdir -p "$WORK/install/runtime/state" && : > "$WORK/install/runtime/state/compose.env"
+EXTRA_NEEDLES=("? Kody Runtime is installed, but no license key runs it: KODUS_LICENSE_KEY in .env does not run" "key stored in the app for organization 0000bbbb expired on 2000-01-01" "Fix: Install a Teams or Enterprise license key")
+ABSENT_NEEDLES=("$K_ALL" "$K_OLD")
+check "Runtime installed without a granting key: a ? line" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK" "STUB_DB_LICENSE=0000bbbb|$K_OLD"
+rm -rf "$WORK/install/runtime"
+cp "$WORK/env.orig" "$WORK/install/.env"
 
 # Problems before the passing summary, worst first.
 out=$(run STUB_APP_TSV="$APP_FAIL" "STUB_CONSUMER_TIMEOUT={ok,1800000}")

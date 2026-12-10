@@ -1,0 +1,34 @@
+# First-boot enrollment of a fleet host (a cell base or an environment
+# template image: the cell is installed, never enrolled). The host's provider
+# writes the bootstrap file (JSON hubUrl, hubCa, token) before the host is
+# ready; this unit waits for it (bounded), registers with it (`cell register
+# -bootstrap` deletes the file once the hub answered) and writes what depends
+# on the identity. kodus-cell-injector, -egress and kodus-cell start only
+# after it succeeded (10-fleet-enroll.conf). A host that already has an
+# identity skips it. Installed by `cell-host.sh install --fleet-bootstrap`;
+# `cell-host.sh seal` makes a host safe to snapshot.
+[Unit]
+Description=Kody Runtime cell first-boot enrollment
+Documentation=https://github.com/kodustech/kodus-installer/blob/main/docs/runtime.md
+After=network-online.target docker.service
+Wants=network-online.target
+Before=kodus-cell.target kodus-cell-injector.service kodus-cell-egress.service kodus-cell.service
+ConditionPathExists=!/etc/kodus/cell/identity/cert.pem
+# A refused token or an unreachable hub retries, but not for ever.
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStartPre=/opt/kodus-cell/host/cell-host.sh fleet-wait --fleet-bootstrap @BOOTSTRAP@ --wait-timeout 300
+ExecStart=/opt/kodus-cell/current/bin/cell register -bootstrap @BOOTSTRAP@ -out /etc/kodus/cell/identity
+ExecStartPost=/opt/kodus-cell/host/cell-host.sh fleet-finish
+# The wait (300 s), the hub's answer (60 s) and the local certificates.
+TimeoutStartSec=420
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=kodus-cell.target
