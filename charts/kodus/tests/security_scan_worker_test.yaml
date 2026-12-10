@@ -1,0 +1,76 @@
+suite: Deep scan worker
+templates:
+  - templates/deployment.yaml
+  - templates/hpa.yaml
+  - templates/configmap.yaml
+  - templates/secrets.yaml
+  - templates/migration-job.yaml
+  - templates/datastores/bundled-postgres.yaml
+  - templates/datastores/bundled-mongodb.yaml
+  - templates/datastores/bundled-rabbitmq.yaml
+release:
+  name: kodus
+set:
+  services.worker-security-scan.enabled: true
+  services.worker-security-scan.image.tag: "2.2.14"
+tests:
+  - it: is not rendered unless enabled
+    set:
+      services.worker-security-scan.enabled: false
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: metadata.name
+          content: kodus-worker-security-scan
+        documentSelector:
+          path: metadata.name
+          value: kodus-worker-security-scan
+          skipEmptyTemplates: true
+  - it: gives the scan worker room in /tmp to clone the repository
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: kodus-worker-security-scan
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {"name":"tmp","emptyDir":{"sizeLimit":"10Gi"}}
+  - it: caps the scan worker at 4Gi
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: kodus-worker-security-scan
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi
+  - it: keeps the scan worker out of the HPA
+    set:
+      autoscaling.enabled: true
+    template: templates/hpa.yaml
+    asserts:
+      - notEqual:
+          path: metadata.name
+          value: kodus-worker-security-scan
+  - it: still autoscales the review worker
+    set:
+      autoscaling.enabled: true
+    template: templates/hpa.yaml
+    documentSelector:
+      path: metadata.name
+      value: kodus-worker
+    asserts:
+      - equal:
+          path: spec.scaleTargetRef.name
+          value: kodus-worker
+  - it: runs the scan worker at its own replicas while the HPA drives the rest
+    set:
+      autoscaling.enabled: true
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: kodus-worker-security-scan
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1

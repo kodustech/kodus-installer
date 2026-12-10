@@ -108,6 +108,10 @@ Both ship **on** so the stack comes up complete. Trim them from a minimal instal
 --set services.worker-analytics.enabled=false  # WORKER_ROLE=analytics ingestion
 ```
 
+The deep scan worker (alpha) ships **off**. Turn it on with
+`--set services.worker-security-scan.enabled=true` and `ALPHA_FEATURES=true`; it
+stays out of the HPA at its own `replicas`.
+
 `mcp-manager` needs `API_MCP_MANAGER_REDIRECT_URI` — the public URL the browser is
 sent back to after the OAuth dance. The chart derives it from `NEXTAUTH_URL` (or the
 web Route/Ingress host) as `<web-url>/setup/mcp/oauth`; set it explicitly when
@@ -296,9 +300,11 @@ chart leaves `replicas` to it:
 ```bash
 kubectl -n <ns> scale deploy <release>-api <release>-worker \
   <release>-worker-analytics <release>-webhooks --replicas=0
+# and, if enabled: <release>-worker-security-scan --replicas=0
 helm upgrade <release> ... -n <ns>
 kubectl -n <ns> scale deploy <release>-api <release>-worker \
   <release>-worker-analytics <release>-webhooks --replicas=2   # autoscaling.minReplicas
+# and, if enabled: <release>-worker-security-scan --replicas=1   # its own replicas
 ```
 
 For an HA cluster, both hosts must always reach the current primary (CNPG's

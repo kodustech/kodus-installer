@@ -148,6 +148,9 @@ services:
       - WORKER_ROLE=security-scan
       # Migrations belong to `api` only — see the note on the `worker` service.
       - RUN_MIGRATIONS=false
+    # The consumer and each running slice are separate Node heaps; at 2G the
+    # first slice was OOM-killed.
+    mem_limit: 4g
     networks:
       - shared-network
       - kodus-backend-services

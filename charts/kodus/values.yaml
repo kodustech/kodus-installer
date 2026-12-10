@@ -383,6 +383,10 @@ services:
       tag: ""                          # REQUIRED when enabled
     port: null
     replicas: 1
+    # Never under the HPA: a scan runs for minutes at up to 4Gi, so scaling
+    # out multiplies that memory and scaling in throws away a running slice's
+    # model spend. Raise `replicas` to run more scans at once.
+    autoscaling: false
     env:
       WORKER_ROLE: security-scan
       RUN_MIGRATIONS: "false"

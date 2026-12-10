@@ -14,6 +14,17 @@ Only versions published to the registry are listed. A version merged but never
 published (0.2.3 to 0.2.7, 0.3.0, 0.3.1, 0.3.3, 0.3.5, 0.3.6) is folded into the
 next published one.
 
+## [0.5.0] — 2026-12-10 · Kodus 2.2.14
+
+### Added
+
+- `services.worker-security-scan` (#100): the deep scan worker, alpha, off by
+  default. It runs `WORKER_ROLE=security-scan` with a 4Gi memory limit and the
+  worker's 10Gi `/tmp`, and stays out of the HPA at its own `replicas` (new
+  per-service `autoscaling: false`). It needs `ALPHA_FEATURES=true`, which only
+  the Kodus release that carries kodus-ai#2958 reads; Kodus 2.2.14, which this
+  version pins, refuses deep scans on self-hosted.
+
 ## [0.4.2] — 2026-12-09 · Kodus 2.2.14
 
 Patch: the Kodus release moved, and one template fix that had no version of its
