@@ -403,7 +403,7 @@ is_optional_service() {
 service_down_status() {
     case "$1" in
         api|worker|webhooks|kodus-web|rabbitmq|db_kodus_postgres|db_kodus_mongodb) echo fail ;;
-        kodus-mcp-manager|worker-analytics) echo warn ;;
+        kodus-mcp-manager|worker-analytics|worker-security-scan) echo warn ;;
         *) echo unknown ;;
     esac
 }
@@ -418,6 +418,7 @@ service_down_impact() {
         db_kodus_postgres|db_kodus_mongodb) echo "Kodus has no database: nothing works until it is back." ;;
         kodus-mcp-manager) echo "Reviews run without the MCP tools your organizations connected." ;;
         worker-analytics) echo "Cockpit analytics stop updating; reviews are not affected." ;;
+        worker-security-scan) echo "Deep scans wait in the queue; reviews are not affected." ;;
     esac
 }
 
@@ -479,7 +480,17 @@ report_service_oom() {
         "Give the machine more memory, or remove a memory limit set on ${svc}; '$DOCKER_COMPOSE logs --tail 200 $svc' shows what it was doing."
 }
 
-services=$($DOCKER_COMPOSE config --services 2>/dev/null)
+# A profile service started once with --profile is not in `config --services`
+# afterwards; `ps -a --services` still lists its container, so add those. Only
+# services this compose file defines (in any profile): an orphan container left
+# by a removed service is not a Kodus service.
+all_services=$($DOCKER_COMPOSE --profile '*' config --services 2>/dev/null)
+services=$({
+    $DOCKER_COMPOSE config --services
+    # ENVIRON, not -v: BSD awk rejects a newline in a -v value.
+    $DOCKER_COMPOSE ps -a --services | KNOWN="$all_services" awk \
+        'BEGIN { n = split(ENVIRON["KNOWN"], a, "\n"); for (i = 1; i <= n; i++) known[a[i]] = 1 } known[$0]'
+} 2>/dev/null | awk 'NF && !seen[$0]++')
 if [ -z "$services" ]; then
     warn "No services found in compose config."
 else

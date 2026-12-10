@@ -1,6 +1,8 @@
 {{- if .Values.autoscaling.enabled }}
 {{- range $name, $svc := .Values.services }}
-{{- if or (kindIs "invalid" $svc.enabled) $svc.enabled }}
+{{- /* `autoscaling: false` on a service keeps it at its own `replicas`: the
+       deep scan worker, whose long, memory-heavy jobs must not multiply. */}}
+{{- if and (or (kindIs "invalid" $svc.enabled) $svc.enabled) (ne (toString $svc.autoscaling) "false") }}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
