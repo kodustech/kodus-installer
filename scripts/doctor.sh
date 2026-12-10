@@ -481,8 +481,16 @@ report_service_oom() {
 }
 
 # A profile service started once with --profile is not in `config --services`
-# afterwards; `ps -a --services` still lists its container, so add those.
-services=$({ $DOCKER_COMPOSE config --services; $DOCKER_COMPOSE ps -a --services; } 2>/dev/null | awk 'NF && !seen[$0]++')
+# afterwards; `ps -a --services` still lists its container, so add those. Only
+# services this compose file defines (in any profile): an orphan container left
+# by a removed service is not a Kodus service.
+all_services=$($DOCKER_COMPOSE --profile '*' config --services 2>/dev/null)
+services=$({
+    $DOCKER_COMPOSE config --services
+    # ENVIRON, not -v: BSD awk rejects a newline in a -v value.
+    $DOCKER_COMPOSE ps -a --services | KNOWN="$all_services" awk \
+        'BEGIN { n = split(ENVIRON["KNOWN"], a, "\n"); for (i = 1; i <= n; i++) known[a[i]] = 1 } known[$0]'
+} 2>/dev/null | awk 'NF && !seen[$0]++')
 if [ -z "$services" ]; then
     warn "No services found in compose config."
 else

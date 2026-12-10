@@ -64,15 +64,20 @@ case "$1" in
   compose) shift ;;
   *) exit 0 ;;
 esac
+# --profile '*' config --services: the file's services in every profile too.
+all_profiles=""
+[ "$1" = "--profile" ] && { all_profiles=1; shift 2; }
 case "$1" in
   version) exit 0 ;;
   config)
     [ "${2:-}" = "--services" ] && printf '%s\n' api worker webhooks rabbitmq db_kodus_postgres db_kodus_mongodb kodus-web
+    [ "${2:-}" = "--services" ] && [ -n "$all_profiles" ] && printf '%s\n' worker-analytics worker-security-scan
     exit 0 ;;
   logs) [ -n "${STUB_LEAKS:-}" ] && cat "$STUB_LEAKS"; exit 0 ;;
   ps)
     # ps -a --services: services that have a container, profile ones included.
-    [ "${3:-}" = "--services" ] && { printf '%s\n' api worker ${STUB_PROFILE_SERVICES:-}; exit 0; }
+    # STUB_PS_EXTRA: one service per line, no splitting or globbing.
+    [ "${3:-}" = "--services" ] && { printf '%s\n' api worker; [ -n "${STUB_PS_EXTRA:-}" ] && printf '%b\n' "$STUB_PS_EXTRA"; exit 0; }
     for svc in "$@"; do :; done   # the service is the last argument
     case " ${STUB_DOWN:-} " in *" $svc "*) exit 0 ;; esac
     echo "id-$svc"; exit 0 ;;
@@ -432,7 +437,10 @@ ABSENT_NEEDLES=("The review checks did not run")
 check "api caught between restarts: ✘, review checks not attempted" 1 "Reviews: NOT RUNNING" STUB_APP_TSV="$APP_OK" "STUB_STATE_api=restarting|1||7|false|$NOW|/kodus_api"
 # A profile service started once with --profile still gets checked.
 EXTRA_NEEDLES=("! The worker-security-scan service keeps restarting (5 restarts" "Deep scans wait in the queue")
-check "profile service crash loop: listed and warned" 0 "Reviews: RUNNING, DEGRADED" STUB_APP_TSV="$APP_OK" STUB_PROFILE_SERVICES=worker-security-scan "STUB_STATE_worker_security_scan=restarting|1||5|false|$NOW|/kodus-worker-security-scan"
+check "profile service crash loop: listed and warned" 0 "Reviews: RUNNING, DEGRADED" STUB_APP_TSV="$APP_OK" STUB_PS_EXTRA=worker-security-scan "STUB_STATE_worker_security_scan=restarting|1||5|false|$NOW|/kodus-worker-security-scan"
+# An orphan container of a service the file no longer defines is not checked.
+ABSENT_NEEDLES=("old-sidecar")
+check "orphan container: not checked" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK" STUB_PS_EXTRA=old-sidecar "STUB_STATE_old_sidecar=exited|1||0|false|2020-01-01T00:00:00Z|/old-sidecar"
 # Old restarts on a service that has been up for a while are not a loop.
 ABSENT_NEEDLES=("keeps restarting")
 check "old restarts, long uptime: no loop" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK" "STUB_STATE_worker=running|0||9|false|2020-01-01T00:00:00Z|/kodus-worker-prod"
