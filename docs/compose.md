@@ -76,14 +76,16 @@ MongoDB connection.
   `kodus-mcp-manager` container (it provisions Model Context Protocol servers per
   organization). Requires `API_KODUS_SERVICE_MCP_MANAGER` and
   `API_KODUS_MCP_SERVER_URL`.
-- **Analytics worker** — behind the `analytics` Compose profile. Start it with:
+- **Analytics worker** — behind the `analytics` Compose profile. Start it after
+  the stack is up; `--no-deps` keeps Compose from starting the bundled databases
+  and RabbitMQ on an install that uses external ones:
   ```bash
-  docker compose --profile analytics up -d worker-analytics
+  docker compose --profile analytics up -d --no-deps worker-analytics
   ```
 - **Deep scan worker** (alpha) — behind the `security-scan` Compose profile, and
   needs `ALPHA_FEATURES=true` in `.env`. Start it with:
   ```bash
-  docker compose --profile security-scan up -d worker-security-scan
+  docker compose --profile security-scan up -d --no-deps worker-security-scan
   ```
 - **PgBouncer** — behind the `pgbouncer` Compose profile, in transaction mode,
   in front of the bundled Postgres. See

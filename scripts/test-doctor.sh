@@ -71,6 +71,8 @@ case "$1" in
     exit 0 ;;
   logs) [ -n "${STUB_LEAKS:-}" ] && cat "$STUB_LEAKS"; exit 0 ;;
   ps)
+    # ps -a --services: services that have a container, profile ones included.
+    [ "${3:-}" = "--services" ] && { printf '%s\n' api worker ${STUB_PROFILE_SERVICES:-}; exit 0; }
     for svc in "$@"; do :; done   # the service is the last argument
     case " ${STUB_DOWN:-} " in *" $svc "*) exit 0 ;; esac
     echo "id-$svc"; exit 0 ;;
@@ -428,6 +430,9 @@ check "restart loop: ✘ even while running" 1 "Reviews: NOT RUNNING" STUB_APP_T
 EXTRA_NEEDLES=("✘ The api service keeps restarting (7 restarts")
 ABSENT_NEEDLES=("The review checks did not run")
 check "api caught between restarts: ✘, review checks not attempted" 1 "Reviews: NOT RUNNING" STUB_APP_TSV="$APP_OK" "STUB_STATE_api=restarting|1||7|false|$NOW|/kodus_api"
+# A profile service started once with --profile still gets checked.
+EXTRA_NEEDLES=("! The worker-security-scan service keeps restarting (5 restarts" "Deep scans wait in the queue")
+check "profile service crash loop: listed and warned" 0 "Reviews: RUNNING, DEGRADED" STUB_APP_TSV="$APP_OK" STUB_PROFILE_SERVICES=worker-security-scan "STUB_STATE_worker_security_scan=restarting|1||5|false|$NOW|/kodus-worker-security-scan"
 # Old restarts on a service that has been up for a while are not a loop.
 ABSENT_NEEDLES=("keeps restarting")
 check "old restarts, long uptime: no loop" 0 "Reviews: OK" STUB_APP_TSV="$APP_OK" "STUB_STATE_worker=running|0||9|false|2020-01-01T00:00:00Z|/kodus-worker-prod"

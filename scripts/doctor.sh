@@ -480,7 +480,9 @@ report_service_oom() {
         "Give the machine more memory, or remove a memory limit set on ${svc}; '$DOCKER_COMPOSE logs --tail 200 $svc' shows what it was doing."
 }
 
-services=$($DOCKER_COMPOSE config --services 2>/dev/null)
+# A profile service started once with --profile is not in `config --services`
+# afterwards; `ps -a --services` still lists its container, so add those.
+services=$({ $DOCKER_COMPOSE config --services; $DOCKER_COMPOSE ps -a --services; } 2>/dev/null | awk 'NF && !seen[$0]++')
 if [ -z "$services" ]; then
     warn "No services found in compose config."
 else

@@ -126,8 +126,10 @@ services:
   # repository into its sandbox and runs one slice in a child process.
   #
   # Opt-in: gated behind the `security-scan` compose profile. Deep scan also
-  # needs ALPHA_FEATURES=true in .env; without this worker a started scan
-  # waits in the queue. Enable with `COMPOSE_PROFILES=security-scan`.
+  # needs ALPHA_FEATURES=true in .env; without this worker the app refuses to
+  # start a scan. Start it after the stack is up, with --no-deps so an install
+  # on external databases or RabbitMQ does not start the bundled ones:
+  #   docker compose --profile security-scan up -d --no-deps worker-security-scan
   worker-security-scan:
     image: ${KODUS_REGISTRY:-ghcr.io/kodustech}/kodus-ai-worker:${IMAGE_TAG:-latest}
     platform: linux/amd64
