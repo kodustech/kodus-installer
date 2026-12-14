@@ -14,6 +14,15 @@ Only versions published to the registry are listed. A version merged but never
 published (0.2.3 to 0.2.7, 0.3.0, 0.3.1, 0.3.3, 0.3.5, 0.3.6) is folded into the
 next published one.
 
+## [0.5.0] — unreleased · Kodus 2.2.14
+
+### Added
+
+- `services.<name>.extraVolumes` and `extraVolumeMounts`: Volume and VolumeMount
+  lists appended to a service's pod and container, for example a projected
+  ServiceAccount token or a CA bundle. Empty by default; nothing changes for
+  existing installs.
+
 ## [0.4.2] — 2026-12-09 · Kodus 2.2.14
 
 Patch: the Kodus release moved, and one template fix that had no version of its
