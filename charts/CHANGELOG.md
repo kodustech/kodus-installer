@@ -14,6 +14,23 @@ Only versions published to the registry are listed. A version merged but never
 published (0.2.3 to 0.2.7, 0.3.0, 0.3.1, 0.3.3, 0.3.5, 0.3.6) is folded into the
 next published one.
 
+## [0.4.2] — 2026-12-09 · Kodus 2.2.14
+
+Patch: the Kodus release moved, and one template fix that had no version of its
+own rides along.
+
+### Changed
+
+- `appVersion` / `imageTag` → `2.2.14` (#98).
+
+### Fixed
+
+- Bundled datastores set `fsGroupChangePolicy: OnRootMismatch`, so a kubelet
+  restart (node or k3s upgrade) no longer leaves the bundled RabbitMQ pod
+  NotReady until it is recreated (#94, kodus-ai#2894). #94 changed
+  `kodus-common/templates/_security.tpl` without bumping the chart, so 0.4.2 is
+  the first published version that has it.
+
 ## [0.4.1] — 2026-11-30 · Kodus 2.2.13
 
 Patch: only the Kodus release moved. No chart templates changed.
