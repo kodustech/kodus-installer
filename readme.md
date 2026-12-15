@@ -79,13 +79,13 @@ Charts live in [`charts/`](charts/README.md).
 
 ```bash
 # Kubernetes (bundled data stores — one command, no operators, no clone):
-helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.4.2 \
+helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.4.3 \
   -n kodus --create-namespace   # + hosts — see charts/README.md
 ```
 
 The chart is signed; every release can be verified before you install it
 ([how](charts/README.md#verifying-what-youre-about-to-install)). The chart version
-fixes the Kodus release — `0.4.2` installs `2.2.14` — so `helm rollback` and
+fixes the Kodus release — `0.4.3` installs `2.2.15` — so `helm rollback` and
 `helm upgrade` mean something.
 
 > Landing here from the **GitHub package page**? Ignore its `docker pull` snippet.

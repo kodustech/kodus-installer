@@ -12,7 +12,7 @@ release:
   name: kodus
 set:
   services.worker-security-scan.enabled: true
-  services.worker-security-scan.image.tag: "2.2.14"
+  services.worker-security-scan.image.tag: "2.2.15"
 tests:
   - it: is not rendered unless enabled
     set:
