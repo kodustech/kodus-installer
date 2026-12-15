@@ -8,7 +8,7 @@ metadata:
   labels:
     {{- include "kodus-common.serviceLabels" (dict "root" $ "serviceName" $name) | nindent 4 }}
 spec:
-  {{- if not $.Values.autoscaling.enabled }}
+  {{- if or (not $.Values.autoscaling.enabled) (eq (toString $svc.autoscaling) "false") }}
   replicas: {{ $svc.replicas | default 1 }}
   {{- end }}
   # Cap retained old ReplicaSets. The k8s default (10 per Deployment) accumulates
@@ -104,8 +104,8 @@ spec:
               mountPath: {{ $path | quote }}
             {{- end }}
       volumes:
-        {{- /* The worker clones the repository under review into /tmp (local sandbox). */}}
-        {{- include "kodus-common.tmpVolume" (dict "root" $ "config" $svc "fallback" (ternary "10Gi" "100Mi" (eq $name "worker"))) | nindent 8 }}
+        {{- /* The workers clone the repository under review or scan into /tmp (local sandbox). */}}
+        {{- include "kodus-common.tmpVolume" (dict "root" $ "config" $svc "fallback" (ternary "10Gi" "100Mi" (has $name (list "worker" "worker-security-scan")))) | nindent 8 }}
         {{- /* Per-service scratch dirs for frameworks that insist on writing inside
                their own tree despite readOnlyRootFilesystem. emptyDir (not a PVC) is
                deliberate: these hold derived caches, per-pod and safe to lose. */ -}}

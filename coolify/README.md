@@ -50,4 +50,4 @@ Key variables to verify:
 - **App version:** Update `IMAGE_TAG` in Coolify's environment variables (or leave it on `latest`) and click **Redeploy**.
 - **Stack updates:** Pull the latest changes and redeploy; persistent data lives in the named volumes (`pgdata`, `mongodbdata`, `rabbitmq-data-prod`, `log_volume`).
 
-See [`docs/compose.md`](../docs/compose.md) for external databases, optional services (`analytics` / `pgbouncer` profiles), and troubleshooting.
+See [`docs/compose.md`](../docs/compose.md) for external databases, optional services (`analytics` / `security-scan` / `pgbouncer` profiles), and troubleshooting.

@@ -7,7 +7,7 @@
   when it isn't. Must stay in step with hpa.yaml and deployment.yaml.
 */}}
 {{- $floor := 0 }}
-{{- if $.Values.autoscaling.enabled }}
+{{- if and $.Values.autoscaling.enabled (ne (toString $svc.autoscaling) "false") }}
 {{- $floor = $svc.replicas | default $.Values.autoscaling.minReplicas | default 2 | int }}
 {{- else }}
 {{- $floor = $svc.replicas | default 1 | int }}
