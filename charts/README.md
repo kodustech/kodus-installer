@@ -907,6 +907,40 @@ collisions across envFrom sources, the last source wins. Values are literal YAML
 without Helm tpl evaluation. Quote string values such as "true" and "5432".
 Changes to referenced Secrets/ConfigMaps require a rollout to reload environment.
 
+## Additional volumes
+
+Every service supports `extraVolumes` (a Kubernetes Volume list) and
+`extraVolumeMounts` (a VolumeMount list). Both default to empty and are appended to
+the volumes the chart creates. The names `tmp` and `writable-N` are already taken.
+
+For example, a ServiceAccount token for an LLM gateway that trusts the cluster's
+OIDC issuer, mounted into the worker and rotated by the kubelet:
+
+```yaml
+services:
+  worker:
+    extraVolumes:
+      - name: llm-token
+        projected:
+          sources:
+            - serviceAccountToken:
+                audience: llm-gateway
+                expirationSeconds: 3600
+                path: token
+    extraVolumeMounts:
+      - name: llm-token
+        mountPath: /var/run/secrets/llm
+        readOnly: true
+```
+
+Repeat the lists under each service that reads the file. A projected token works
+with the chart's `automountServiceAccountToken: false`, which only turns off the
+default Kubernetes API token. Do not mount rotating files with `subPath`:
+Kubernetes never refreshes those.
+
+The lists apply to the main container, not to init containers, the migration Job or
+the bundled datastores. Values are literal YAML, without Helm tpl evaluation.
+
 ## EmptyDir size limits
 
 Configure all chart-created emptyDir volumes with a global default or by volume

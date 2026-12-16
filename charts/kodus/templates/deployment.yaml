@@ -103,6 +103,9 @@ spec:
             - name: writable-{{ $i }}
               mountPath: {{ $path | quote }}
             {{- end }}
+            {{- with $svc.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         {{- /* The workers clone the repository under review or scan into /tmp (local sandbox). */}}
         {{- include "kodus-common.tmpVolume" (dict "root" $ "config" $svc "fallback" (ternary "10Gi" "100Mi" (has $name (list "worker" "worker-security-scan")))) | nindent 8 }}
@@ -113,6 +116,9 @@ spec:
         - name: writable-{{ $i }}
           emptyDir:
             sizeLimit: {{ include "kodus-common.emptyDirSizeLimit" (dict "root" $ "config" $svc "name" (printf "writable-%d" $i) "fallback" ($svc.writablePathsSizeLimit | default "256Mi")) | quote }}
+        {{- end }}
+        {{- with $svc.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
 {{- end }}
 {{- end }}

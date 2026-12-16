@@ -1,0 +1,52 @@
+suite: Additional service volumes
+templates:
+  - templates/deployment.yaml
+  - templates/configmap.yaml
+  - templates/secrets.yaml
+release:
+  name: kodus
+tests:
+  - it: mounts a projected ServiceAccount token next to the chart's own volumes
+    set:
+      services.worker.extraVolumes: [{"name":"llm-token","projected":{"sources":[{"serviceAccountToken":{"audience":"llm-gateway","expirationSeconds":3600,"path":"token"}}]}}]
+      services.worker.extraVolumeMounts: [{"name":"llm-token","mountPath":"/var/run/secrets/llm","readOnly":true}]
+    documentSelector:
+      path: metadata.name
+      value: kodus-worker
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - { name: tmp, emptyDir: { sizeLimit: 10Gi } }
+            - { name: llm-token, projected: { sources: [{ serviceAccountToken: { audience: llm-gateway, expirationSeconds: 3600, path: token } }] } }
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - { name: tmp, mountPath: /tmp }
+            - { name: llm-token, mountPath: /var/run/secrets/llm, readOnly: true }
+  - it: appends after the writable paths of a service that has them
+    set:
+      services.web.extraVolumes: [{"name":"ca","configMap":{"name":"corp-ca"}}]
+      services.web.extraVolumeMounts: [{"name":"ca","mountPath":"/etc/corp-ca"}]
+    documentSelector:
+      path: metadata.name
+      value: kodus-web
+    asserts:
+      - equal: { path: "spec.template.spec.volumes[1].name", value: writable-0 }
+      - equal: { path: "spec.template.spec.volumes[2]", value: { name: ca, configMap: { name: corp-ca } } }
+      - equal: { path: "spec.template.spec.containers[0].volumeMounts[2]", value: { name: ca, mountPath: /etc/corp-ca } }
+  - it: leaves the other services alone
+    set:
+      services.worker.extraVolumes: [{"name":"ca","configMap":{"name":"corp-ca"}}]
+      services.worker.extraVolumeMounts: [{"name":"ca","mountPath":"/etc/corp-ca"}]
+    documentSelector:
+      path: metadata.name
+      value: kodus-api
+    asserts:
+      - lengthEqual: { path: spec.template.spec.volumes, count: 1 }
+      - lengthEqual: { path: "spec.template.spec.containers[0].volumeMounts", count: 1 }
+  - it: rejects a mount without a mountPath
+    set:
+      services.worker.extraVolumeMounts: [{"name":"ca"}]
+    asserts:
+      - failedTemplate: {}
