@@ -1,0 +1,46 @@
+name: Kody Runtime CI
+
+# The Runtime's installer scripts (docs/runtime.md). Everything
+# here runs without root or a published image: the end-to-end scripts
+# (test-cell-host.sh, test-local-install.sh, test-openbao.sh) stay manual.
+on:
+  pull_request:
+    paths:
+      - 'scripts/runtime/**'
+      - 'scripts/license-lib.sh'
+      - 'scripts/install.sh'
+      - 'runtime/**'
+      - 'docker-compose.runtime.yml'
+      - 'docker-compose.yml'
+      - '.env.example'
+      - '.github/workflows/runtime-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/runtime/**'
+      - 'runtime/**'
+      - 'docker-compose.runtime.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: shellcheck
+        run: shellcheck -S warning scripts/runtime/*.sh scripts/license-lib.sh
+
+      # docker compose config only: nothing is pulled or started.
+      - name: Compose layer, license gate, install and upgrade refusals
+        run: ./scripts/runtime/test-runtime-compose.sh
+
+      # Without root, nothing started: generated files, compose config, stubs.
+      - name: Security regressions
+        run: ./scripts/runtime/test-security.sh
+
+      # cell-host.sh's functions under a throwaway root, stub docker and systemctl.
+      - name: Cell host, shared-host safety (no root)
+        run: ./scripts/runtime/test-cell-host-unit.sh
