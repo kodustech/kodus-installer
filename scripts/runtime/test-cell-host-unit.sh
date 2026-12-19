@@ -30,7 +30,14 @@ case "$1 $2" in
     "version --format") echo 27.3.1 ;;
     "info --format")
         case "$3" in
-            *Runtimes*) echo "${STUB_RUNTIMES:-{\"runc\":{\}\}}" ;;
+            *Runtimes*)
+                # After a `runsc install` (fake_gvisor's runsc leaves a mark), a reloaded Docker lists runsc;
+                # STUB_RUNSC_NEVER keeps it from ever listing it.
+                if [ -z "${STUB_RUNTIMES:-}" ] && [ -f "$STUB_H/runsc-registered" ] && [ -z "${STUB_RUNSC_NEVER:-}" ]; then
+                    echo '{"runc":{},"runsc":{}}'
+                else
+                    echo "${STUB_RUNTIMES:-{\"runc\":{\}\}}"
+                fi ;;
             *SecurityOptions*) echo '["name=seccomp,profile=builtin","name=cgroupns"]' ;;
             *DockerRootDir*) echo "${STUB_DOCKER_ROOT:-/var/lib/docker}" ;;
             *) echo '{}' ;;
@@ -106,7 +113,7 @@ fake_identity() { # fake_identity CELL_ID
 # A gVisor archive of the test's own, pinned in a gvisor.tsv of the test's own.
 fake_gvisor() {
     mkdir -p "$H/gv/gvisor-bin"
-    printf '#!/bin/sh\necho "runsc version release-20990101.0"\n' >"$H/gv/runsc"
+    printf '#!/bin/sh\n[ "$1" = install ] && touch "$STUB_H/runsc-registered"\necho "runsc version release-20990101.0"\n' >"$H/gv/runsc"
     printf '#!/bin/sh\n' >"$H/gv/containerd-shim-runsc-v1"
     printf '#!/bin/sh\n' >"$H/gv/gvisor-bin/gvisor_sentry"
     chmod 755 "$H/gv/runsc" "$H/gv/containerd-shim-runsc-v1" "$H/gv/gvisor-bin/gvisor_sentry"
@@ -659,6 +666,22 @@ test_uninstall_keeps_a_runsc_the_cell_did_not_install() {
     test -d "$LOCAL_BIN/gvisor-bin"
     has "runsc was on this host before the cell" "$H/out"
     hasnt "reload docker" "$H/systemctl.log"
+}
+
+installed_with_real_gvisor() { # installed_with_real_gvisor: install runs its own install_gvisor
+    local b
+    b=$(bundle)
+    load install --bundle "$b" --gvisor-archive "$H/gvisor.tar.bz2"
+    stub_steps
+    fake_gvisor
+    real install_gvisor
+    cmd_install
+}
+
+test_install_refuses_a_docker_that_never_lists_runsc_after_its_reload() {
+    new_host
+    export STUB_RUNSC_NEVER=1 KODUS_CELL_RUNSC_WAIT_S=0
+    fails_with "Docker did not list the runsc runtime 0 s after its reload" child installed_with_real_gvisor
 }
 
 test_uninstall_removes_the_runsc_install_put_there() {
