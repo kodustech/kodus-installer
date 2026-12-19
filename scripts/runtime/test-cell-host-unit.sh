@@ -33,7 +33,14 @@ case "$1 $2" in
             *Runtimes*)
                 # After a `runsc install` (fake_gvisor's runsc leaves a mark), a reloaded Docker lists runsc;
                 # STUB_RUNSC_NEVER keeps it from ever listing it.
-                if [ -z "${STUB_RUNTIMES:-}" ] && [ -f "$STUB_H/runsc-registered" ] && [ -z "${STUB_RUNSC_NEVER:-}" ]; then
+                # STUB_RUNSC_LOOKS=N: Docker lists it only from its Nth look after the install (a slow reload).
+                looks=0
+                if [ -f "$STUB_H/runsc-registered" ]; then
+                    looks=$(($(cat "$STUB_H/runsc-looks" 2>/dev/null || echo 0) + 1))
+                    echo "$looks" >"$STUB_H/runsc-looks"
+                fi
+                if [ -z "${STUB_RUNTIMES:-}" ] && [ -f "$STUB_H/runsc-registered" ] && [ -z "${STUB_RUNSC_NEVER:-}" ] &&
+                    [ "$looks" -ge "${STUB_RUNSC_LOOKS:-1}" ]; then
                     echo '{"runc":{},"runsc":{}}'
                 else
                     echo "${STUB_RUNTIMES:-{\"runc\":{\}\}}"
@@ -682,6 +689,13 @@ test_install_refuses_a_docker_that_never_lists_runsc_after_its_reload() {
     new_host
     export STUB_RUNSC_NEVER=1 KODUS_CELL_RUNSC_WAIT_S=0
     fails_with "Docker did not list the runsc runtime 0 s after its reload" child installed_with_real_gvisor
+}
+
+test_install_waits_for_a_docker_that_lists_runsc_a_few_looks_after_its_reload() {
+    new_host
+    export STUB_RUNSC_LOOKS=3 KODUS_CELL_RUNSC_WAIT_S=5
+    child installed_with_real_gvisor
+    [ "$(cat "$H/runsc-looks")" -ge 3 ] || { printf 'Docker was looked at %s times, expected 3\n' "$(cat "$H/runsc-looks")"; return 1; }
 }
 
 test_uninstall_removes_the_runsc_install_put_there() {
