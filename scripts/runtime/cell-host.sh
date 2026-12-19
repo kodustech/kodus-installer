@@ -107,7 +107,8 @@
 # Test hooks (honoured only with KODUS_RUNTIME_TEST_MODE=1): KODUS_CELL_ROOT
 # (a prefix for every path written), KODUS_CELL_DOCKER, KODUS_CELL_SYSTEMCTL,
 # KODUS_CELL_CGROUP_ROOT, KODUS_CELL_SYSTEMD_RUN, KODUS_CELL_HOSTINIT_SOCKET,
-# KODUS_CELL_WAIT_STEP (seconds between looks at the bootstrap file).
+# KODUS_CELL_WAIT_STEP (seconds between looks at the bootstrap file),
+# KODUS_CELL_RUNSC_WAIT_S (seconds Docker gets to list runsc after its reload).
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -121,6 +122,7 @@ CGROUP_FS=$(rt_hook KODUS_CELL_CGROUP_ROOT /sys/fs/cgroup)
 SYSTEMD_RUN=$(rt_hook KODUS_CELL_SYSTEMD_RUN /run/systemd/system)
 HOSTINIT_SOCK=$(rt_hook KODUS_CELL_HOSTINIT_SOCKET /run/kodus-hostinit/control.sock)
 WAIT_STEP=$(rt_hook KODUS_CELL_WAIT_STEP 1)
+RUNSC_WAIT_S=$(rt_hook KODUS_CELL_RUNSC_WAIT_S 30)
 
 # Real paths (what the units and the config name) and where they are written.
 ETC_R=/etc/kodus/cell
@@ -783,7 +785,22 @@ install_gvisor() {
     # could unshare a user namespace; the cell refuses a runsc without it.
     run "$LOCAL_BIN/runsc" install --runtime runsc -- --oci-seccomp
     run "$SYSTEMCTL" reload docker
+    [ "$DRY_RUN" = 1 ] || docker_has_runsc_within "$RUNSC_WAIT_S" || rt_die "Docker did not list the runsc runtime $RUNSC_WAIT_S s after its reload"
     [ "$mine" = 0 ] || manifest_add runsc
+}
+
+# docker_has_runsc_within SECONDS: whether Docker lists the runsc runtime within SECONDS. `systemctl reload docker`
+# returns once dockerd got its SIGHUP, before it has read daemon.json again, so a check right after it can still
+# see the old runtimes (seen on agent37: 2 of 4 base builds failed preflight on it).
+docker_has_runsc_within() {
+    local i runtimes
+    for ((i = 0; i <= $1; i++)); do
+        # shellcheck disable=SC2016 # a Go template, not a shell expansion
+        runtimes=$("$DOCKER" info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null || true)
+        grep -qw runsc <<<"$runtimes" && return 0
+        [ "$i" -lt "$1" ] && sleep 1
+    done
+    return 1
 }
 
 # --- images and binaries ------------------------------------------------------
@@ -1311,6 +1328,7 @@ cmd_fleet_finish() {
     runtimes=$("$DOCKER" info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null || true)
     if ! grep -qw runsc <<<"$runtimes"; then
         "$SYSTEMCTL" reload docker || rt_die "Docker does not have the runsc runtime and did not reload"
+        docker_has_runsc_within "$RUNSC_WAIT_S" || rt_die "Docker did not list the runsc runtime $RUNSC_WAIT_S s after its reload"
     fi
     write_local_pki
     rm -f "$ETC/fleet-hub-url"

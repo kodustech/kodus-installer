@@ -49,8 +49,10 @@ new_host() {
     printf 'CELL_ID=\nKODUS_CELL_RELEASE=r1\nINJECTOR_ARGS=""\n' >"$H/etc/kodus/cell/cell.env"
     printf 'CELL_ID=\nWORKDIR=/var/lib/kodus-cell/work\n' >"$H/etc/kodus/cell-reaper.env"
     cp "$H/etc/kodus/cell/cell.env" "$H/opt/kodus-cell/releases/r1-aaaaaaaaaaaa/cell.env"
-    printf '#!/bin/sh\necho "$*" >>"%s/systemctl.log"\n' "$H" >"$H/bin/systemctl"
-    printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\n' "$H" >"$H/bin/docker"
+    # Docker lists runsc only after a `systemctl reload docker` (a mark the stub leaves), like a dockerd that has
+    # read daemon.json again; KODUS_TEST_RUNSC_NEVER keeps it from ever listing it.
+    printf '#!/bin/sh\necho "$*" >>"%s/systemctl.log"\n[ "$*" = "reload docker" ] && : >"%s/docker-reloaded"\nexit 0\n' "$H" "$H" >"$H/bin/systemctl"
+    printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\ncase "$*" in "info --format "*Runtimes*) [ -e "%s/docker-reloaded" ] && [ -z "${KODUS_TEST_RUNSC_NEVER:-}" ] && echo "runc runsc" || echo "runc" ;; esac\nexit 0\n' "$H" "$H" >"$H/bin/docker"
     chmod 755 "$H/bin/systemctl" "$H/bin/docker"
     : >"$H/systemctl.log"
     : >"$H/docker.log"
@@ -130,6 +132,16 @@ t "the cell's units may start: ready marker written" test -e "$H/etc/kodus/cell/
 t "the hub address file is gone" test ! -e "$H/etc/kodus/cell/fleet-hub-url"
 t "the reaper timer is enabled and started without blocking" sh -c 'grep -qx "enable kodus-cell-reaper.timer" "$0" && grep -qx "start --no-block kodus-cell-reaper.timer" "$0"' "$H/systemctl.log"
 t "fleet-finish without an identity is refused" sh -c 'new=$(mktemp -d); mkdir -p "$new/etc/kodus/cell"; ! KODUS_CELL_ROOT="$new" "$0" fleet-finish 2>&1 | grep -q "enrolled"' "$CH"
+t "Docker without runsc is reloaded before the cell starts" sh -c 'grep -qx "reload docker" "$0"' "$H/systemctl.log"
+
+echo "== a Docker that never lists runsc after its reload"
+new_host norunsc
+in_script eval 'FLEET_BOOTSTRAP=/tmp/kodus-enroll.json; install_fleet_units'
+write_bootstrap
+ch fleet-wait --fleet-bootstrap $BOOT >/dev/null
+register_stub
+t "fleet-finish is refused, saying Docker never listed runsc" sh -c '! KODUS_TEST_RUNSC_NEVER=1 KODUS_CELL_RUNSC_WAIT_S=0 KODUS_CELL_ROOT="$1" KODUS_CELL_SYSTEMCTL="$1/bin/systemctl" KODUS_CELL_DOCKER="$1/bin/docker" "$0" fleet-finish >"$1/o" 2>&1; grep -q "Docker did not list the runsc runtime 0 s after its reload" "$1/o"' "$CH" "$H"
+t "and the cell's units may not start" test ! -e "$H/etc/kodus/cell/fleet-ready"
 
 echo "== an enrolled host's enroll unit is a no-op"
 # systemd evaluates ConditionPathExists=!X as "skip when X exists".
