@@ -57,6 +57,7 @@ update_or_add_var() {
         fi
         echo -e "${GREEN}✓ Updated ${key}${NC}"
     else
+        [ -n "$(tail -c1 "$ENV_FILE")" ] && echo >> "$ENV_FILE"
         echo "${key}=${value}" >> "$ENV_FILE"
         echo -e "${GREEN}✓ Added ${key}${NC}"
     fi
