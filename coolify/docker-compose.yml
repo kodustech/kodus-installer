@@ -76,7 +76,11 @@ services:
       # worker/webhooks/worker-analytics also migrated concurrently they would
       # race on CREATE TYPE (duplicate key pg_type_typname_nsp_index) and
       # crash-loop the first boot. Override the .env default to false here.
+      # Seeds follow the migrations for the same reason: on an empty database the
+      # tables do not exist until `api` creates them, and the seed exits with
+      # `relation "automation" does not exist`.
       - RUN_MIGRATIONS=false
+      - RUN_SEEDS=false
     networks:
       - shared-network
       - kodus-backend-services
@@ -116,8 +120,9 @@ services:
       - NODE_ENV=production
       - WORKER_ROLE=analytics
       - OBSERVABILITY_MONGO_ENABLED=${OBSERVABILITY_MONGO_ENABLED:-false}
-      # Migrations belong to `api` only — see the note on the `worker` service.
+      # Migrations and seeds belong to `api` only — see the note on the `worker` service.
       - RUN_MIGRATIONS=false
+      - RUN_SEEDS=false
     networks:
       - shared-network
       - kodus-backend-services
@@ -152,8 +157,9 @@ services:
       - NODE_ENV=production
       - WORKER_ROLE=security-scan
       - OBSERVABILITY_MONGO_ENABLED=${OBSERVABILITY_MONGO_ENABLED:-false}
-      # Migrations belong to `api` only — see the note on the `worker` service.
+      # Migrations and seeds belong to `api` only — see the note on the `worker` service.
       - RUN_MIGRATIONS=false
+      - RUN_SEEDS=false
     # The consumer and each running slice are separate Node heaps; at 2G the
     # first slice was OOM-killed.
     mem_limit: 4g
@@ -188,8 +194,9 @@ services:
       - NODE_ENV=production
       - API_WEBHOOKS_PORT=${API_WEBHOOKS_PORT:-3332}
       - OBSERVABILITY_MONGO_ENABLED=${OBSERVABILITY_MONGO_ENABLED:-false}
-      # Migrations belong to `api` only — see the note on the `worker` service.
+      # Migrations and seeds belong to `api` only — see the note on the `worker` service.
       - RUN_MIGRATIONS=false
+      - RUN_SEEDS=false
     networks:
       - shared-network
       - kodus-backend-services
