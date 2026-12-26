@@ -28,7 +28,7 @@ as StatefulSets this chart manages — the equivalent of docker-compose
 `USE_LOCAL_DB=true`. One command, no operators:
 
 ```bash
-helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.5.1 \
+helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.5.2 \
   -n kodus --create-namespace \
   --set global.config.WEB_HOSTNAME_API=api.kodus.example.com \
   --set global.config.NEXTAUTH_URL=https://kodus.example.com \
@@ -53,7 +53,7 @@ cd charts/kodus && helm dependency build && helm install kodus . -n kodus --crea
 
 Which Kodus release you get is fixed by the chart version: `imageTag` is **pinned**
 and matches `Chart.yaml`'s `appVersion`: chart
-`0.5.1` installs `2.2.16`. It sets the release for **all** services + migrations at once (like
+`0.5.2` installs `2.2.17`. It sets the release for **all** services + migrations at once (like
 docker-compose `IMAGE_TAG`); `--set imageTag=` moves the whole stack and
 `services.<name>.image.tag` moves one. Auth/crypto secrets are generated
 automatically with the correct format and stay stable across upgrades.
@@ -495,11 +495,11 @@ kubectl get cm -n kodus -l app.kubernetes.io/part-of=kodus \
 ```
 
 ```
-kodus.io/chart-version=0.5.1
-kodus.io/app-version=2.2.16
+kodus.io/chart-version=0.5.2
+kodus.io/app-version=2.2.17
 kodus.io/platform=kubernetes
 kodus.io/datastores=postgres=bundled,mongodb=bundled,rabbitmq=bundled
-kodus.io/services=api=2.2.16,mcp-manager=2.2.16,web=2.2.16,webhooks=2.2.16,worker=2.2.16
+kodus.io/services=api=2.2.17,mcp-manager=2.2.17,web=2.2.17,webhooks=2.2.17,worker=2.2.17
 kodus.io/ingress=ingress
 kodus.io/secrets=chart-generated
 kodus.io/hardening=networkPolicy=true,pdb=true,autoscaling=true
@@ -747,7 +747,7 @@ is a major, and the release notes have to say "uninstall and reinstall" out loud
 Once a version is published, installing no longer needs a git clone:
 
 ```bash
-helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.5.1 \
+helm install kodus oci://ghcr.io/kodustech/charts/kodus --version 0.5.2 \
   -n kodus --create-namespace
 ```
 
@@ -767,12 +767,12 @@ manifest, a digest cannot.
 
 ```bash
 # was this built by our release workflow, from a tag, in this repo?
-cosign verify ghcr.io/kodustech/charts/kodus:0.5.1 \
+cosign verify ghcr.io/kodustech/charts/kodus:0.5.2 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/kodustech/kodus-installer/\.github/workflows/chart-release\.yml@'
 
 # which commit, workflow and runner produced it?
-gh attestation verify oci://ghcr.io/kodustech/charts/kodus:0.5.1 \
+gh attestation verify oci://ghcr.io/kodustech/charts/kodus:0.5.2 \
   --repo kodustech/kodus-installer
 ```
 
